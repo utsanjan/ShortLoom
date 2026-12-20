@@ -67,13 +67,16 @@ def write_metadata(
         check=check,
         job_id=job.id,
     )
-    libraries = {"pexels": "Pexels", "pixabay": "Pixabay"}
-    credits = sorted({libraries[clip.split("_")[0]] for clip in job.clips})
     notes = []
     if job.voice_mode == "ai":
         notes.append("AI voice used.")
-    if credits:
-        notes.append(f"Stock footage: {' and '.join(credits)}.")
+    if job.illustrations:
+        notes.append("Some visuals are AI illustrations.")
+    # Coverr's free API asks for this credit, with a link, on every video
+    if any(clip.startswith("coverr_") for clip in job.clips):
+        notes.append("Videos by Coverr (coverr.co): https://coverr.co")
+    if any(clip.startswith("pixabay_") for clip in job.clips):
+        notes.append("Videos from Pixabay: https://pixabay.com")
     sources = []
     if story and story.source_url:
         sources.append(f"Source: {story.publisher}, {story.source_url}")

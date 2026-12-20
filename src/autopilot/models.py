@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def now_utc() -> datetime:
@@ -40,10 +40,39 @@ class Topic(BaseModel):
     story_id: str | None = None
 
 
+class NoNulls(BaseModel):
+    """Models often write null for an empty field."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data: object) -> object:
+        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
+
+
+class GraphicItem(NoNulls):
+    label: str
+    detail: str = ""
+
+
+class Graphic(NoNulls):
+    """An animated graphic that replaces the footage in one scene."""
+
+    kind: Literal["number", "compare", "list", "timeline", "quote"]
+    title: str = ""
+    value: str = ""  # the number or the quote
+    items: list[GraphicItem] = []
+
+    @property
+    def text(self) -> str:
+        parts = [self.title, self.value, *(f"{i.label}: {i.detail}" for i in self.items)]
+        return ". ".join(part.strip(" :") for part in parts if part.strip(" :"))
+
+
 class Scene(BaseModel):
     text: str
     broll_query: str
     label: str | None = None  # short on-screen text, e.g. "1" or "MYTH"
+    graphic: Graphic | None = None
     duration_hint: float = 0
 
 
@@ -100,7 +129,8 @@ class VideoJob(BaseModel):
     voice_path: str | None = None  # paths are relative to the repo root
     words: list[Word] = []
     cuts: list[float] = []  # scene boundaries in seconds, from 0 to the total length
-    clips: list[str] = []  # b-roll ids, e.g. "pexels_123"
+    clips: list[str] = []  # b-roll ids, e.g. "coverr_123"
+    illustrations: int = 0  # how many scenes show an AI picture
     music: str | None = None
     video_path: str | None = None
     artifact_name: str | None = None
@@ -112,6 +142,11 @@ class VideoJob(BaseModel):
     warnings: list[str] = []  # things for me to check before approving
     attempts: int = 0
     error: str | None = None
+
+    @property
+    def synthetic(self) -> bool:
+        """YouTube has to be told when the voice or the visuals are AI."""
+        return self.voice_mode == "ai" or self.illustrations > 0
 
 
 class Idea(BaseModel):

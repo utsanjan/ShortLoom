@@ -24,7 +24,8 @@ It's set up for AI and tech news:
 2. It traces each story to its original source, such as a company announcement or government notice.
 3. It sends you the story with three possible takes. You tap one, or reply with your own.
 4. It writes the script from the original source, and checks every number against it.
-5. You get the finished video to approve.
+5. It makes the video: animated graphics for key numbers, changes, dates and quotes, and stock footage for the rest. If no clip fits, it draws an illustration.
+6. You get the finished video to approve.
 
 Setup takes under an hour. Everything used here has a free tier.
 
@@ -64,8 +65,9 @@ Put each one in `.env`.
 |---|---|
 | `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/apikey) |
 | `GROQ_API_KEY` | [Groq console](https://console.groq.com/keys) |
-| `PEXELS_API_KEY` | [Pexels API](https://www.pexels.com/api/) |
-| `PIXABAY_API_KEY` | [Pixabay API docs](https://pixabay.com/api/docs/), shown once you're logged in |
+| `COVERR_API_KEY` | [Coverr](https://coverr.co/developers): sign up, then create an application. Free, no card needed |
+| `PIXABAY_API_KEY` | [Pixabay API page](https://pixabay.com/api/docs/): log in, and the key appears under **Parameters**. Used when Coverr has nothing that fits |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Optional, for AI illustrations. In the [Cloudflare dashboard](https://dash.cloudflare.com/), open **Workers AI → Use REST API**, choose **Create a Workers AI API Token**, and copy both values. The free plan is enough |
 | `TELEGRAM_BOT_TOKEN` | Message [@BotFather](https://t.me/BotFather) and send `/newbot` |
 | `TELEGRAM_CHAT_ID` | Send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `message.chat.id` |
 
@@ -165,3 +167,5 @@ Sites under `avoid_domains` are never read automatically, because their terms ru
 ShortLoom is under the [MIT License](LICENSE).
 
 These parts have their own licenses: the fonts in `assets/fonts` (Montserrat and Inter) are under the SIL Open Font License, and the Kokoro-82M voice model is under Apache 2.0.
+
+Stock footage: [Videos by Coverr](https://coverr.co), under the [Coverr License](https://coverr.co/license), and videos from [Pixabay](https://pixabay.com), under the [Pixabay Content License](https://pixabay.com/service/license-summary/). Each source a video uses is credited in its description automatically. Coverr's free API requires that credit, so keep it there if you edit the description.

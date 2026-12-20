@@ -179,8 +179,12 @@ def test_formats_and_styles_rotate(config, state, make_job):
 def test_metadata_rules_and_disclosure(config, make_job, llm):
     bad = VideoMetadata(title="x" * 71, description="<b>", tags=["a"], hashtags=["#a b"])
     assert len(metadata_problems(bad)) == 6
-    meta = write_metadata(make_job(JobStatus.VOICED, clips=["pexels_1"]), config, llm)
-    assert "AI voice used. Stock footage: Pexels." in meta.description
+    meta = write_metadata(make_job(JobStatus.VOICED, clips=["coverr_1"]), config, llm)
+    assert "AI voice used. Videos by Coverr (coverr.co): https://coverr.co" in meta.description
+    assert "Pixabay" not in meta.description
+    other = write_metadata(make_job(JobStatus.VOICED, clips=["pixabay_1"]), config, llm)
+    assert "Videos from Pixabay: https://pixabay.com" in other.description
+    assert "Coverr" not in other.description
     assert meta.description.endswith("#shorts #python #coding")
     own = write_metadata(make_job(JobStatus.VOICED, voice_mode="own"), config, llm)
     assert "AI voice" not in own.description

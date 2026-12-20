@@ -1,11 +1,14 @@
+import os
 import subprocess
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageFont
 
-from autopilot.broll import Clip, card_text, choose_clip, parse_pexels, parse_pixabay
+from autopilot import broll
+from autopilot.broll import Clip, card_text, choose_clip, parse_coverr, parse_pixabay
 from autopilot.captions import (
     LABEL_SIZE,
     ass_color,
@@ -15,6 +18,7 @@ from autopilot.captions import (
     chunk_words,
 )
 from autopilot.config import AudioSettings, VideoSettings
+from autopilot.errors import ProviderError
 from autopilot.models import JobStatus, Scene, Word
 from autopilot.render import (
     RenderPlan,
@@ -103,27 +107,140 @@ def test_speakable():
     assert speakable("**50%** of `x` 🎉 see https://a.b/c now") == "50 percent of x see now"
 
 
-def test_provider_parsing_prefers_hd_over_4k():
-    pexels = {
-        "videos": [
-            {
-                "id": 7,
-                "duration": 9,
-                "video_files": [
-                    {"width": 2160, "height": 3840, "file_type": "video/mp4", "link": "4k"},
-                    {"width": 1080, "height": 1920, "file_type": "video/mp4", "link": "hd"},
-                    {"width": 540, "height": 960, "file_type": "video/mp4", "link": "sd"},
-                ],
-            }
-        ]
-    }
-    assert parse_pexels(pexels) == [Clip("pexels_7", "hd", 1080, 1920, 9)]
-    sizes = {
-        "large": {"url": "", "width": 0, "height": 0},
-        "medium": {"url": "m", "width": 1280, "height": 720},
-        "small": {"url": "s", "width": 640, "height": 360},
-    }
-    assert parse_pixabay({"hits": [{"id": 3, "duration": 5, "videos": sizes}]})[0].url == "m"
+def coverr_hit(id="a", **changes):
+    hit = {
+        "id": id, "max_width": 1080, "max_height": 1920, "duration": 9.5,
+        "is_premium": False, "is_ai_generated": False, "urls": {"mp4_download": f"https://c/{id}"},
+    }  # fmt: skip
+    return hit | changes
+
+
+def test_coverr_results_skip_watermarked_ai_and_tiny_clips():
+    hits = [
+        coverr_hit("premium", is_premium=True),
+        coverr_hit("ai", is_ai_generated=True),
+        coverr_hit("tiny", max_width=360, max_height=640),
+        coverr_hit("no_url", urls=None),
+        coverr_hit("good"),
+    ]
+    assert parse_coverr({"hits": hits}) == [Clip("coverr_good", "https://c/good", 1080, 1920, 9.5)]
+
+
+def test_footage_search_tries_vertical_then_any_shape(config, monkeypatch):
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
+    calls = []
+
+    def fake(method, url, *, headers, params, **kwargs):
+        calls.append(params["filter"])
+        assert headers == {"x-api-key": "test-key"} and "test-key" not in url + str(params)
+        vertical = "is_vertical:true" in params["filter"]
+        hit = coverr_hit("wide", max_width=1920, max_height=1080)
+        return SimpleNamespace(json=lambda: {"hits": [] if vertical else [hit]})
+
+    monkeypatch.setattr(broll, "request", fake)
+    assert broll.find_clip("laptop", 4, set(), "coverr", config).id == "coverr_wide"
+    assert len(calls) == 2 and all("is_premium:false" in c for c in calls)
+
+
+def test_footage_search_stops_when_coverr_fails(config, state, make_job, monkeypatch):
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
+    calls = []
+
+    def limited(*args, **kwargs):
+        calls.append(1)
+        raise ProviderError("HTTP 429")
+
+    monkeypatch.setattr(broll, "request", limited)
+    monkeypatch.setattr(broll, "run_ffmpeg", lambda *a, **k: None)
+    job = make_job(JobStatus.VOICED)
+    scenes = len(job.script.lines)
+    style = config.channel.visual_styles[0]
+    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
+    paths = broll.gather_clips(job, [3.0] * scenes, style, font, config, state, None)
+    assert len(calls) == 1 and len(paths) == scenes and job.clips == []
+
+
+def pixabay_hit(id=1, sizes=((2542, 1440), (1906, 1079), (1270, 719), (640, 360)), **changes):
+    files = [{"url": f"https://p/{id}/{w}", "width": w, "height": h} for w, h in sizes]
+    names = ("large", "medium", "small", "tiny")
+    videos = dict(zip(names, files, strict=True))
+    return {"id": id, "duration": 12, "tags": "servers, server-room", "videos": videos} | changes
+
+
+def test_pixabay_results_skip_ai_and_poor_clips_and_use_the_smallest_sharp_file():
+    none = (0, 0)
+    hits = [
+        pixabay_hit(1, isAiGenerated=True),
+        pixabay_hit(2, isLowQuality=True),
+        pixabay_hit(3, sizes=(none, none, (640, 360), (426, 240))),
+        pixabay_hit(4),
+        pixabay_hit(5, sizes=(none, none, (1270, 719), (640, 360))),
+    ]
+    hits[4]["videos"]["large"]["url"] = ""
+    assert parse_pixabay({"hits": hits}, "server room") == [
+        Clip("pixabay_4", "https://p/4/1906", 1906, 1079, 12),
+        Clip("pixabay_5", "https://p/5/1270", 1270, 719, 12),
+    ]
+
+
+def test_pixabay_results_must_match_the_search():
+    hits = [
+        pixabay_hit(1, tags="woman, bedroom, living room"),
+        pixabay_hit(2, tags="robotic arm, factory, farm"),
+        pixabay_hit(3, tags="robot, robotic arm, factory"),
+    ]
+
+    def found(query):
+        return [clip.id for clip in parse_pixabay({"hits": hits}, query)]
+
+    assert found("server room") == []
+    assert found("robot arms in a factory") == ["pixabay_2", "pixabay_3"]
+    assert found("robots") == ["pixabay_3"]
+
+
+def test_pixabay_searches_are_cached_for_a_day_without_the_key(config, monkeypatch):
+    monkeypatch.setenv("PIXABAY_API_KEY", "test-key")
+    calls = []
+
+    def fake(method, url, *, params, **kwargs):
+        calls.append(params)
+        return SimpleNamespace(json=lambda: {"hits": [pixabay_hit()]})
+
+    monkeypatch.setattr(broll, "request", fake)
+    for query in ("server room", "Server room "):
+        assert broll.find_clip(query, 4, set(), "pixabay", config).id == "pixabay_1"
+    assert len(calls) == 1 and calls[0]["key"] == "test-key" and calls[0]["safesearch"] == "true"
+    (cached,) = (config.cache_dir / "search").iterdir()
+    assert "test-key" not in cached.read_text() and "server" not in cached.name
+    old = cached.stat().st_mtime - broll.SEARCH_CACHE_SECONDS - 1
+    os.utime(cached, (old, old))
+    broll.find_clip("server room", 4, set(), "pixabay", config)
+    assert len(calls) == 2
+
+
+def test_pixabay_gets_what_coverr_missed_even_after_coverr_fails(
+    config, state, make_job, monkeypatch
+):
+    monkeypatch.setenv("COVERR_API_KEY", "key-one")
+    monkeypatch.setenv("PIXABAY_API_KEY", "key-two")
+    asked = []
+
+    def find(query, seconds, avoid, provider, *args):
+        asked.append(provider)
+        if provider == "coverr" and len(asked) == 2:
+            raise ProviderError("HTTP 429")
+        return Clip(f"{provider}_{len(asked)}", "u", 1920, 1080, 9)
+
+    monkeypatch.setattr(broll, "find_clip", find)
+    monkeypatch.setattr(broll, "download", lambda *a, **k: None)
+    monkeypatch.setattr(broll, "run_ffmpeg", lambda *a, **k: None)
+    job = make_job(JobStatus.VOICED)
+    scenes = len(job.script.lines)
+    style = config.channel.visual_styles[0]
+    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
+    broll.gather_clips(job, [3.0] * scenes, style, font, config, state, None)
+    assert asked == ["coverr"] * 2 + ["pixabay"] * (scenes - 1)
+    assert [c.split("_")[0] for c in job.clips] == ["coverr"] + ["pixabay"] * (scenes - 1)
 
 
 def test_clip_choice():

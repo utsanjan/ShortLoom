@@ -5,7 +5,7 @@ llm:
   primary: { provider: gemini, model: "gemini-3.8-flash" }
   fallback: { provider: groq, model: "openai/gpt-oss-120b" }
 whisper: { model: "base.en", compute_type: "int8" }
-broll: { provider_order: ["pexels", "pixabay"], min_clip_seconds: 3, prefer_portrait: true }
+broll: { min_clip_seconds: 3, prefer_portrait: true }
 dedupe: { similarity_threshold: 0.82 }
 youtube: { privacy_on_upload: "private", use_publish_at: true, made_for_kids: false }
 news:

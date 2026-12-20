@@ -36,13 +36,21 @@ def test_renders_a_real_video(config, state, bot, monkeypatch, style):
     # One landscape "stock" clip. The other scenes find nothing and get a gradient.
     source = config.root / "stock.mp4"
     run_ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=8", str(source)])
-    stock = broll.Clip("pexels_test", "http://stock", 1280, 720, 8)
-    monkeypatch.setenv("PEXELS_API_KEY", "test-key")
+    stock = broll.Clip("coverr_test", "http://stock", 1280, 720, 8)
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
     monkeypatch.setattr(
         broll, "find_clip", lambda q, s, avoid, *a: stock if "typing" in q else None
     )
     monkeypatch.setattr(broll, "download", lambda url, dest, **k: shutil.copy(source, dest))
     monkeypatch.setattr(broll, "_simpler_queries", lambda *a: [])
+    drawn = style == "bold_yellow"  # this run illustrates the first scene, the other has a gradient
+
+    def picture(subject, dest, job_id):
+        run_ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=864x1536:d=0.1", "-frames:v", "1", str(dest)])
+        return dest
+
+    monkeypatch.setattr(broll, "enabled", lambda: drawn)
+    monkeypatch.setattr(broll, "illustrate", picture)
     (REPO / "cache" / "broll").mkdir(parents=True, exist_ok=True)
 
     story = NewsStory(
@@ -56,19 +64,25 @@ def test_renders_a_real_video(config, state, bot, monkeypatch, style):
     )
     state.stories = [story]
     config.settings.news.enabled = True
-    short = {**SCRIPT, "lines": SCRIPT["lines"][:3], "take_line": 0}
+    items = [{"label": "Two names"}, {"label": "One list"}]
+    graphic = {"kind": "list", "title": "What really happens", "items": items}
+    lines = [*SCRIPT["lines"][:2], {**SCRIPT["lines"][2], "label": "HIDDEN", "graphic": graphic}]
+    short = {**SCRIPT, "lines": lines, "take_line": 0}
     llm = Lenient([FakeProvider(ScriptDraft=short)])
     try:
         job = Pipeline(
             config, state, llm, KokoroVoice("am_michael", config.cache_dir), bot
         ).produce(count=1)[0]
     finally:
-        (REPO / "cache" / "broll" / "pexels_test.mp4").unlink(missing_ok=True)
+        (REPO / "cache" / "broll" / "coverr_test.mp4").unlink(missing_ok=True)
 
     assert job.status == JobStatus.IN_REVIEW, job.error
     assert story.status == StoryStatus.USED and "Python docs" in job.metadata.description
     captions = (config.output_dir / job.id / "captions.ass").read_text()
     assert "Source: Python docs" in captions
+    assert job.illustrations == drawn
+    assert ("AI illustrations" in job.metadata.description) == drawn
+    assert job.script.lines[2].graphic and "HIDDEN" not in captions
     video = config.root / job.video_path
     probe = subprocess.run([find_ffmpeg(), "-i", str(video)], capture_output=True, text=True).stderr
     assert "1080x1920" in probe and "30 fps" in probe and "aac" in probe

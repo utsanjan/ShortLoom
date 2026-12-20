@@ -189,7 +189,7 @@ def build_ass(
     label_font = _font(font_path, LABEL_SIZE)
     for scene, start, end in zip(scenes, cuts, cuts[1:], strict=False):
         start = max(start, label_from)
-        if not scene.label or start >= end:
+        if not scene.label or scene.graphic or start >= end:  # a graphic has its own title
             continue
         text = ass_text(scene.label)
         size = int(min(LABEL_SIZE, LABEL_SIZE * max_width / label_font.getlength(text)))

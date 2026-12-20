@@ -19,7 +19,7 @@ def wrap_text(text: str, font: ImageFont.FreeTypeFont, max_width: float) -> list
     return lines
 
 
-def _fit(
+def fit_text(
     text: str, font_path: Path, size: int, max_width: float, max_lines: int
 ) -> tuple[ImageFont.FreeTypeFont, list[str]]:
     while True:
@@ -49,7 +49,7 @@ def text_card(
         image.save(dest)
         return dest
     draw = ImageDraw.Draw(image)
-    font, lines = _fit(text, font_path, size, video.width * 0.78, 4)
+    font, lines = fit_text(text, font_path, size, video.width * 0.78, 4)
     line_height = font.size * 1.14
     block = line_height * len(lines)
     top = video.height * center_y - block / 2

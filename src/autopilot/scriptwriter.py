@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import re
 from difflib import SequenceMatcher
@@ -9,11 +10,20 @@ from difflib import SequenceMatcher
 from pydantic import BaseModel
 
 from autopilot.config import Config
-from autopilot.facts import copied_phrase, unsupported_names, unsupported_numbers
+from autopilot.facts import (
+    all_numbers_known,
+    copied_phrase,
+    is_exact_quote,
+    unsupported_names,
+    unsupported_numbers,
+)
 from autopilot.llm.base import JSONGenerator, bullets, load_prompt
-from autopilot.models import NewsStory, Scene, Script, VideoJob
+from autopilot.models import Graphic, NewsStory, Scene, Script, VideoJob
 from autopilot.state import State
+from autopilot.utils.logging import for_job
 from autopilot.utils.similarity import content_tokens
+
+log = logging.getLogger(__name__)
 
 MIN_WORDS, MAX_WORDS = 90, 150
 WORDS_PER_SECOND = 2.7
@@ -34,10 +44,29 @@ BEGGING = re.compile(
 )
 
 
+# Longest text that still reads well: title, value, item label, item detail. 0 means unused.
+GRAPHIC_LIMITS = {
+    "number": (50, 12, 0, 0),
+    "compare": (50, 0, 20, 16),
+    "list": (40, 0, 36, 0),
+    "timeline": (40, 0, 16, 40),
+    "quote": (36, 120, 0, 0),
+}
+GRAPHIC_ITEMS = {
+    "number": (0, 0),
+    "compare": (2, 2),
+    "list": (2, 4),
+    "timeline": (2, 4),
+    "quote": (0, 0),
+}
+DRAWABLE = re.compile(r"[\x20-\x7e\u00a0-\u024f₹€‘’“”–—…]*")  # what the fonts contain
+
+
 class SceneDraft(BaseModel):
     text: str
     broll_query: str
     label: str | None = None
+    graphic: Graphic | None = None
 
 
 class ScriptDraft(BaseModel):
@@ -135,6 +164,62 @@ def choose_format_and_style(
     return format_id, style_id
 
 
+def graphic_problem(graphic: Graphic, spoken: str, story: NewsStory | None) -> str | None:
+    """Why a graphic can't be used. Its facts must come from the source, or else the script."""
+    g, (low, high) = graphic, GRAPHIC_ITEMS[graphic.kind]
+    title, value, label, detail = GRAPHIC_LIMITS[g.kind]
+    if not low <= len(g.items) <= high:
+        return f"it has {len(g.items)} items"
+    if (g.kind in ("number", "quote") and not g.title.strip()) or bool(value) != bool(g.value):
+        return "a field is missing or not used by this kind"
+    fields = [(g.title, title), (g.value, value)]
+    for item in g.items:
+        if not item.label.strip() or bool(detail) != bool(item.detail.strip()):
+            return "an item is incomplete"
+        fields += [(item.label, label), (item.detail, detail)]
+    if any(len(text) > limit for text, limit in fields):
+        return "its text is too long"
+    if not DRAWABLE.fullmatch(g.text):
+        return "it has characters the fonts can't draw"
+    if g.kind == "quote":
+        if story is None or not is_exact_quote(g.value, story.source_text):
+            return "the quote isn't in the source word for word"
+        if not all(is_exact_quote(word, story.source_text) for word in re.findall(r"\w+", g.title)):
+            return "the speaker isn't named in the source"
+        return None
+    known = f"{story.source_text} {story.take}" if story else spoken
+    facts = " ".join([g.value, *(f"{i.label} {i.detail}" for i in g.items if g.kind != "list")])
+    if not all_numbers_known(facts, known) or unsupported_numbers(g.text, known):
+        return "it has a number that isn't in the source"
+    if story and copied_phrase(g.text, [story.source_text]):
+        return "it copies the source's wording"
+    return None
+
+
+def usable_graphics(
+    draft: ScriptDraft, story: NewsStory | None, job_id: str | None = None
+) -> list[Graphic | None]:
+    """One entry per scene. A graphic with a problem is dropped, and the scene uses footage."""
+    spoken = " ".join(line.text for line in draft.lines)
+    kept: list[Graphic | None] = []
+    for index, line in enumerate(draft.lines):
+        problem = None
+        if line.graphic is None:
+            pass
+        elif index == 0:
+            problem = "the hook covers the first scene"
+        elif 2 * sum(g is not None for g in kept) + 2 > len(draft.lines):
+            problem = "half of the scenes already have one"
+        elif kept[-1] and kept[-1].kind == line.graphic.kind:
+            problem = "the scene before it has the same kind"
+        else:
+            problem = graphic_problem(line.graphic, spoken, story)
+        if problem:
+            for_job(log, job_id).warning(f"Dropped the graphic in scene {index}: {problem}")
+        kept.append(None if problem else line.graphic)
+    return kept
+
+
 def news_problems(draft: ScriptDraft, story: NewsStory) -> list[str]:
     """Numbers must come from the source, and its wording must not."""
     labels = [line.label or "" for line in draft.lines]
@@ -156,7 +241,8 @@ def news_warnings(script: Script, story: NewsStory) -> list[str]:
         [story.source_text, story.take, story.headline, story.publisher]
         + [f"{item.title} {item.summary} {item.source}" for item in story.items]
     )
-    names = unsupported_names(script.full_text, known)
+    shown = [scene.graphic.text for scene in script.lines if scene.graphic]
+    names = unsupported_names(" ".join([script.full_text, *shown]), known)
     return [f"Not named in the source: {', '.join(names)}"] if names else []
 
 
@@ -221,6 +307,7 @@ def write_script(
         return problems + (news_problems(draft, story) if story else [])
 
     draft = llm.generate_json(prompt, ScriptDraft, check=check, job_id=job.id)
+    graphics = usable_graphics(draft, story, job.id)
     return Script(
         hook=draft.hook.strip(),
         lines=[
@@ -228,9 +315,10 @@ def write_script(
                 text=line.text.strip(),
                 broll_query=line.broll_query.strip(),
                 label=(line.label or "").strip() or None,
+                graphic=graphic,
                 duration_hint=round(_words(line.text) / WORDS_PER_SECOND, 1),
             )
-            for line in draft.lines
+            for line, graphic in zip(draft.lines, graphics, strict=True)
         ],
         cta=draft.cta.strip(),
         cluster=draft.cluster.strip().lower(),

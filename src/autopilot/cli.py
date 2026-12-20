@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import importlib
 import sys
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 
 from autopilot import config as cfg
-from autopilot import github, sealing, youtube
+from autopilot import github, illustrate, sealing, youtube
 from autopilot.analytics import run_analytics
 from autopilot.errors import AutopilotError, ConfigError
 from autopilot.llm.base import build_client
@@ -72,14 +74,18 @@ def cmd_check(args: argparse.Namespace) -> int:
         provider = getattr(module, f"{choice.provider.capitalize()}Provider")(choice.model)
         return provider.check()
 
-    def check_footage(name: str) -> str:
-        from autopilot.broll import SEARCHES
+    def check_footage(provider: str) -> str:
+        from autopilot import broll
 
-        key, search = SEARCHES[name]
-        cfg.require_env(key)
-        if not search("city", True):
-            raise ConfigError("the key works but the test search found nothing")
-        return "search works"
+        cfg.require_env(broll.PROVIDERS[provider])
+        if provider == "pixabay":
+            with tempfile.TemporaryDirectory() as empty:  # a cached answer would hide a bad key
+                found = broll.search_pixabay("laptop", Path(empty))
+        else:
+            found = broll.search_coverr("laptop", portrait=False)
+        if not found:
+            raise ConfigError("the key works, but a test search found nothing")
+        return "working"
 
     def check_fonts() -> str:
         styles = channel.visual_styles if channel else []
@@ -122,8 +128,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         ("Music", check_music),
         ("LLM (primary)", lambda: check_llm("primary")),
         ("LLM (fallback)", lambda: check_llm("fallback")),
-        ("Pexels", lambda: check_footage("pexels")),
+        ("Coverr", lambda: check_footage("coverr")),
         ("Pixabay", lambda: check_footage("pixabay")),
+        ("Cloudflare", illustrate.check),
         ("Telegram", lambda: Telegram.from_env().check()),
         ("YouTube", check_upload),
     ]

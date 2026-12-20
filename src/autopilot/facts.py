@@ -36,6 +36,18 @@ def unsupported_numbers(text: str, source: str) -> list[str]:
     ]
 
 
+def all_numbers_known(text: str, source: str) -> bool:
+    """Stricter than `unsupported_numbers`: small numbers count too."""
+    return _numbers(text).keys() <= _numbers(source).keys()
+
+
+def is_exact_quote(quote: str, source: str) -> bool:
+    def words(value: str) -> str:
+        return " " + " ".join(re.findall(r"[\w']+", _plain(value))) + " "
+
+    return words(quote) in words(source)
+
+
 def _plain(text: str) -> str:
     return text.lower().replace("’", "'")
 

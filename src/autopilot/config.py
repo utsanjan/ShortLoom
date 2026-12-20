@@ -116,7 +116,6 @@ class WhisperSettings(Strict):
 
 
 class BrollSettings(Strict):
-    provider_order: list[Literal["pexels", "pixabay"]] = ["pexels", "pixabay"]
     min_clip_seconds: float = 3
     prefer_portrait: bool = True
 

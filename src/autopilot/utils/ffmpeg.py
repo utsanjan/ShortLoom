@@ -6,6 +6,8 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
@@ -60,6 +62,34 @@ def run_ffmpeg(args: list[str], *, job_id: str | None = None, timeout: int = 180
         raise FFmpegError(f"FFmpeg timed out after {timeout}s") from exc
     if result.returncode != 0:
         raise FFmpegError(f"FFmpeg failed: {result.stderr.strip()[-600:]}")
+
+
+def pipe_ffmpeg(
+    frames: Iterable[bytes], args: list[str], *, job_id: str | None = None, timeout: int = 600
+) -> None:
+    """Run FFmpeg with raw frames written to its standard input."""
+    command = [find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args]
+    for_job(log, job_id).debug("ffmpeg %s", " ".join(args))
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors)
+        assert process.stdin
+        try:
+            for frame in frames:
+                process.stdin.write(frame)
+            process.stdin.close()
+            code = process.wait(timeout=timeout)
+        except BrokenPipeError:  # FFmpeg stopped early; its own message says why
+            code = process.wait(timeout=timeout) or 1
+        except subprocess.TimeoutExpired as exc:
+            raise FFmpegError(f"FFmpeg timed out after {timeout}s") from exc
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        if code != 0:
+            errors.seek(0)
+            detail = errors.read().decode(errors="replace").strip()[-600:]
+            raise FFmpegError(f"FFmpeg failed: {detail}")
 
 
 def escape_filter_path(path: Path) -> str:

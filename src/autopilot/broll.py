@@ -1,10 +1,13 @@
-"""Stock footage: search Pexels then Pixabay, download, and cut to 9:16 scene clips."""
+"""One clip per scene: a graphic, stock footage, an AI illustration or a gradient card."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
-from collections.abc import Callable
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +16,8 @@ from pydantic import BaseModel
 from autopilot.cards import text_card
 from autopilot.config import Config, VideoSettings, VisualStyle, env
 from autopilot.errors import AutopilotError
+from autopilot.graphics import render_graphic
+from autopilot.illustrate import build_motion_args, enabled, illustrate
 from autopilot.llm.base import JSONGenerator, load_prompt
 from autopilot.models import Scene, VideoJob
 from autopilot.state import State
@@ -24,6 +29,11 @@ log = logging.getLogger(__name__)
 
 RECENT_VIDEOS = 10
 PER_PAGE = 20
+MIN_SIDE = 700  # smaller clips look blurry when they fill the frame. Some 720p files have 719
+FULL_SIDE = 1060  # the same for 1080p. Anything larger is only a slower download
+SEARCH_CACHE_SECONDS = 24 * 3600  # Pixabay's API rules ask for this
+PROVIDERS = {"coverr": "COVERR_API_KEY", "pixabay": "PIXABAY_API_KEY"}  # in search order
+SMALL_WORDS = {"a", "an", "and", "at", "for", "in", "of", "on", "the", "to", "with"}
 GRADIENTS = [("0x1B1F3B", "0x53257A"), ("0x0B3C49", "0x16697A"), ("0x2D1E2F", "0x8C2F39")]
 
 
@@ -44,66 +54,76 @@ class SimplerQueries(BaseModel):
     queries: list[str]
 
 
-def _best_file(files: list[dict], url_key: str) -> dict | None:
-    """Smallest file that still covers a 1080-wide frame, or else the largest one under 4K."""
-    usable = [f for f in files if f.get(url_key) and f.get("width") and f.get("height")]
-    usable = [f for f in usable if min(f["width"], f["height"]) <= 1440]
-    sharp = [f for f in usable if min(f["width"], f["height"]) >= 1080]
-    if sharp:
-        return min(sharp, key=lambda f: f["width"] * f["height"])
-    return max(usable, key=lambda f: f["width"] * f["height"], default=None)
-
-
-def parse_pexels(data: dict) -> list[Clip]:
-    clips = []
-    for video in data.get("videos", []):
-        files = [f for f in video["video_files"] if f.get("file_type") == "video/mp4"]
-        if best := _best_file(files, "link"):
-            clips.append(
-                Clip(
-                    f"pexels_{video['id']}",
-                    best["link"],
-                    best["width"],
-                    best["height"],
-                    video["duration"],
-                )
-            )
-    return clips
-
-
-def parse_pixabay(data: dict) -> list[Clip]:
+def parse_coverr(data: dict) -> list[Clip]:
     clips = []
     for hit in data.get("hits", []):
-        if best := _best_file(list(hit["videos"].values()), "url"):
-            clips.append(
-                Clip(
-                    f"pixabay_{hit['id']}",
-                    best["url"],
-                    best["width"],
-                    best["height"],
-                    hit["duration"],
-                )
-            )
+        url = (hit.get("urls") or {}).get("mp4_download")
+        width, height = hit.get("max_width") or 0, hit.get("max_height") or 0
+        # Free keys get premium clips with a watermark. AI clips could pass for real events.
+        if hit.get("is_premium") or hit.get("is_ai_generated"):
+            continue
+        if url and min(width, height) >= MIN_SIDE:
+            clips.append(Clip(f"coverr_{hit['id']}", url, width, height, float(hit["duration"])))
     return clips
 
 
-def search_pexels(query: str, portrait: bool, job_id: str | None = None) -> list[Clip]:
-    params = {"query": query, "per_page": PER_PAGE}
-    if portrait:
-        params["orientation"] = "portrait"
+def search_coverr(query: str, portrait: bool, job_id: str | None = None) -> list[Clip]:
+    wanted = "is_premium:false,is_ai_generated:false"
     response = request(
         "GET",
-        "https://api.pexels.com/videos/search",
-        what="Pexels search",
+        "https://api.coverr.co/videos",
+        what="Coverr search",
         job_id=job_id,
-        headers={"Authorization": env("PEXELS_API_KEY")},
-        params=params,
+        headers={"x-api-key": env("COVERR_API_KEY")},
+        params={
+            "query": query,
+            "page_size": PER_PAGE,
+            "urls": "true",
+            "filter": f"{wanted},is_vertical:true" if portrait else wanted,
+        },
     )
-    return parse_pexels(response.json())
+    return parse_coverr(response.json())
 
 
-def search_pixabay(query: str, portrait: bool, job_id: str | None = None) -> list[Clip]:
-    # Pixabay can't filter videos by orientation, so `portrait` only affects the ranking.
+def _words(text: str) -> set[str]:
+    """Lower case, without plurals or small words."""
+    return {w.removesuffix("s") for w in re.findall(r"\w+", text.lower())} - SMALL_WORDS
+
+
+def parse_pixabay(data: dict, query: str) -> list[Clip]:
+    """Clips tagged with at least two thirds of the search words.
+
+    Pixabay fills up its results with loose matches, such as a bedroom for "server room".
+    """
+    wanted = _words(query)
+    clips = []
+    for hit in data.get("hits", []):
+        if hit.get("isAiGenerated") or hit.get("isLowQuality"):
+            continue
+        if 3 * len(wanted & _words(hit.get("tags", ""))) < 2 * len(wanted):
+            continue
+        files = [f for f in hit["videos"].values() if f.get("url")]
+        files.sort(key=lambda f: min(f["width"], f["height"]))
+        files = [f for f in files if min(f["width"], f["height"]) >= MIN_SIDE]
+        if not files:
+            continue
+        sharp = [f for f in files if min(f["width"], f["height"]) >= FULL_SIDE]
+        best = sharp[0] if sharp else files[-1]
+        clips.append(
+            Clip(
+                f"pixabay_{hit['id']}", best["url"], best["width"], best["height"],
+                float(hit["duration"]),
+            )
+        )  # fmt: skip
+    return clips
+
+
+def search_pixabay(query: str, cache_dir: Path, job_id: str | None = None) -> list[Clip]:
+    """All shapes at once, because video searches have no filter for vertical clips."""
+    name = hashlib.sha256(query.strip().lower().encode()).hexdigest()[:24]
+    cached = cache_dir / "search" / f"pixabay_{name}.json"
+    if cached.exists() and time.time() - cached.stat().st_mtime < SEARCH_CACHE_SECONDS:
+        return parse_pixabay(json.loads(cached.read_text(encoding="utf-8")), query)
     response = request(
         "GET",
         "https://pixabay.com/api/videos/",
@@ -111,18 +131,16 @@ def search_pixabay(query: str, portrait: bool, job_id: str | None = None) -> lis
         job_id=job_id,
         params={
             "key": env("PIXABAY_API_KEY"),
-            "q": query,
-            "per_page": PER_PAGE,
+            "q": query[:100],  # the longest search it accepts
+            "video_type": "film",
             "safesearch": "true",
+            "per_page": 100,  # many, since parse_pixabay is strict
         },
     )
-    return parse_pixabay(response.json())
-
-
-SEARCHES: dict[str, tuple[str, Callable[..., list[Clip]]]] = {
-    "pexels": ("PEXELS_API_KEY", search_pexels),
-    "pixabay": ("PIXABAY_API_KEY", search_pixabay),
-}
+    data = response.json()
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_text(json.dumps(data), encoding="utf-8")
+    return parse_pixabay(data, query)
 
 
 def choose_clip(
@@ -136,21 +154,22 @@ def choose_clip(
 
 
 def find_clip(
-    query: str, seconds: float, avoid: set[str], config: Config, job_id: str | None = None
+    query: str,
+    seconds: float,
+    avoid: set[str],
+    provider: str,
+    config: Config,
+    job_id: str | None = None,
 ) -> Clip | None:
+    """Vertical clips first, if preferred, then any shape."""
     settings = config.settings.broll
-    for name in settings.provider_order:
-        key, search = SEARCHES[name]
-        if not env(key):
-            continue
-        try:
-            clips = search(query, settings.prefer_portrait, job_id)
-        except AutopilotError as exc:
-            for_job(log, job_id).warning("%s search failed: %s", name, exc)
-            continue
-        if clip := choose_clip(
-            clips, seconds, avoid, settings.min_clip_seconds, settings.prefer_portrait
-        ):
+    prefer = settings.prefer_portrait
+    if provider == "pixabay":
+        clips = search_pixabay(query, config.cache_dir, job_id)
+        return choose_clip(clips, seconds, avoid, settings.min_clip_seconds, prefer)
+    for portrait in (True, False) if prefer else (False,):
+        clips = search_coverr(query, portrait, job_id)
+        if clip := choose_clip(clips, seconds, avoid, settings.min_clip_seconds, prefer):
             return clip
     return None
 
@@ -239,24 +258,72 @@ def gather_clips(
     avoid = {clip for other in earlier[-RECENT_VIDEOS:] for clip in other.clips}
     chosen: dict[int, Clip] = {}
 
-    def search(index: int, query: str) -> None:
-        if clip := find_clip(query, durations[index], avoid, config, job.id):
-            chosen[index] = clip
-            avoid.add(clip.id)
+    def scene_file(index: int) -> Path:
+        return folder / f"scene_{index:02}.mp4"
 
-    if any(env(SEARCHES[name][0]) for name in config.settings.broll.provider_order):
-        for index, scene in enumerate(scenes):
-            search(index, scene.broll_query)
-        if missing := [i for i in range(len(scenes)) if i not in chosen]:
-            queries = _simpler_queries([scenes[i] for i in missing], config, llm, job.id)
-            for index, query in zip(missing, queries, strict=False):
-                search(index, query)
-    else:
-        logger.warning("No stock footage key is set; using gradient backgrounds")
+    for index, scene in enumerate(scenes):
+        if not scene.graphic:
+            continue
+        colors = GRADIENTS[index % len(GRADIENTS)]
+        try:
+            render_graphic(
+                scene.graphic, scene_file(index), durations[index], colors, style, font_path,
+                video, job.id,
+            )  # fmt: skip
+        except AutopilotError as exc:
+            logger.warning("Graphic for scene %d failed, using footage: %s", index, exc)
+            scene.graphic = None
+    footage = [i for i, scene in enumerate(scenes) if not scene.graphic]
+
+    providers = [name for name, key in PROVIDERS.items() if env(key)]
+    if not providers:
+        logger.warning("No stock footage key is set")
+
+    def search(queries: Iterable[tuple[int, str]]) -> None:
+        """Each provider gets the scenes that the one before it had nothing for."""
+        queries = list(queries)
+        for provider in list(providers):
+            for index, query in queries:
+                if index in chosen:
+                    continue
+                try:
+                    clip = find_clip(query, durations[index], avoid, provider, config, job.id)
+                except AutopilotError as exc:  # perhaps its limit is used up, so don't keep asking
+                    logger.warning("Footage search stopped: %s", exc)
+                    providers.remove(provider)
+                    break
+                if clip:
+                    chosen[index] = clip
+                    avoid.add(clip.id)
+
+    search((i, scenes[i].broll_query) for i in footage)
+
+    pictures: dict[int, Path] = {}
+    if enabled():
+        for index in [i for i in footage if i not in chosen]:
+            picture = folder / f"illustration_{index:02}.png"
+            try:
+                pictures[index] = illustrate(scenes[index].broll_query, picture, job.id)
+            except AutopilotError as exc:  # perhaps today's allowance is used up
+                logger.warning("Illustrations stopped: %s", exc)
+                break
+
+    missing = [i for i in footage if i not in chosen and i not in pictures]
+    if providers and missing:
+        queries = _simpler_queries([scenes[i] for i in missing], config, llm, job.id)
+        search(zip(missing, queries, strict=False))
 
     paths, used = [], []
     for index, (scene, seconds) in enumerate(zip(scenes, durations, strict=True)):
-        dest = folder / f"scene_{index:02}.mp4"
+        dest = scene_file(index)
+        paths.append(dest)
+        if scene.graphic:
+            continue
+        if picture := pictures.get(index):
+            run_ffmpeg(
+                build_motion_args(picture, dest, seconds, index % 2 == 0, video), job_id=job.id
+            )
+            continue
         clip = chosen.get(index)
         if clip:
             cached = config.cache_dir / "broll" / f"{clip.id}.mp4"
@@ -279,7 +346,9 @@ def gather_clips(
             )  # fmt: skip
             colors = GRADIENTS[index % len(GRADIENTS)]
             run_ffmpeg(build_gradient_args(card, dest, seconds, colors, video), job_id=job.id)
-        paths.append(dest)
-    job.clips = used
-    logger.info("Prepared %d clips, %d from stock footage", len(paths), len(used))
+    job.clips, job.illustrations = used, len(pictures)
+    graphics = len(scenes) - len(footage)
+    logger.info("Prepared %d scenes: %d graphics, %d clips, %d illustrations",
+        len(paths), graphics, len(used), len(pictures),
+    )  # fmt: skip
     return paths
