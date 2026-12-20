@@ -1,25 +1,23 @@
-import copy
-
 import pytest
-from PIL import ImageFont
+from PIL import Image, ImageFont
 
 from autopilot import broll
-from autopilot.captions import build_ass
 from autopilot.config import VideoSettings
 from autopilot.graphics import (
-    HEIGHT,
+    MIDDLE,
+    ROOM,
     WIDTH,
     GraphicError,
-    accent,
+    Kit,
     balance,
     counter,
     lay_out,
     percentage,
+    render_graphic,
 )
-from autopilot.models import Graphic, JobStatus, NewsItem, NewsStory, Scene, now_utc
-from autopilot.scriptwriter import GRAPHIC_LIMITS, ScriptDraft, graphic_problem, usable_graphics
-from autopilot.utils.ffmpeg import FFmpegError, pipe_ffmpeg
-from conftest import SCRIPT
+from autopilot.models import Graphic, JobStatus, Story, StoryItem, now_utc
+from autopilot.scriptwriter import GRAPHIC_LIMITS, SceneDraft, graphic_problem, usable_graphics
+from autopilot.utils.ffmpeg import FFmpegError, pipe_ffmpeg, run_ffmpeg
 
 SOURCE = (
     "From 31 March the free plan drops from 15 GB to 5 GB, the company said. "
@@ -29,9 +27,9 @@ SOURCE = (
 
 @pytest.fixture
 def story():
-    return NewsStory(
+    return Story(
         headline="Less storage",
-        items=[NewsItem(source="A", title="t", url="https://a.com", published=now_utc())],
+        items=[StoryItem(source="A", title="t", url="https://a.com", published=now_utc())],
         source_text=SOURCE,
         take="Keep 2 backups",
     )
@@ -83,10 +81,10 @@ def test_without_a_source_the_script_is_the_reference():
 
 def test_where_graphics_may_appear(story):
     def kept(graphics: dict[int, dict]) -> list[int]:
-        data = copy.deepcopy(SCRIPT)
+        scenes = [SceneDraft(broll_query="desk") for _ in range(6)]
         for index, graphic in graphics.items():
-            data["lines"][index]["graphic"] = graphic
-        found = usable_graphics(ScriptDraft.model_validate(data), story)
+            scenes[index].graphic = Graphic(**graphic)
+        found = usable_graphics(scenes, "", story)
         return [index for index, graphic in enumerate(found) if graphic]
 
     assert kept({0: compare(), 2: compare()}) == [2]
@@ -109,9 +107,8 @@ def test_counting_up():
     assert (percentage("31%"), percentage("250%"), percentage("31 GB")) == (0.31, None, None)
 
 
-@pytest.mark.parametrize("font", ["Montserrat-ExtraBold", "Inter-Bold"])
 @pytest.mark.parametrize("kind", GRAPHIC_LIMITS)
-def test_the_longest_allowed_text_fits(config, kind, font):
+def test_the_longest_allowed_text_fits(config, kind):
     def fill(limit: int) -> str:
         return ("Several longer words that fill the whole space " * 3)[:limit].strip()
 
@@ -123,54 +120,45 @@ def test_the_longest_allowed_text_fits(config, kind, font):
         value="₹99,99,99,999"[:value] if kind == "number" else fill(value),
         items=[{"label": fill(label), "detail": fill(detail)}] * count,
     )
-    path = config.assets_dir / "fonts" / f"{font}.ttf"
-    drawing = lay_out(graphic, path, accent(config.channel.visual_styles[0]), 4)
+    fonts = config.assets_dir / "fonts"
+    kit = Kit(fonts / "Poppins-Regular.ttf", fonts / "Anton-Regular.ttf", "#19BC9C")
+    drawing = lay_out(graphic, kit, 4)
     left, top, right, bottom = drawing.frame(drawing.done).getbbox()
-    assert left >= 20 and right <= WIDTH - 20 and top > 0 and bottom < HEIGHT
-    for layer in drawing.layers:
-        assert layer.x + layer.image.width <= WIDTH and layer.y + layer.image.height <= HEIGHT
+    assert left >= 20 and right <= WIDTH - 20 and bottom - top <= ROOM + 20
+    assert abs((left + right) / 2 - WIDTH / 2) <= 2 and abs((top + bottom) / 2 - MIDDLE) < 40
+
+
+def test_a_graphic_sits_on_solid_black(config, tmp_path):
+    style = config.channel.visual_styles[0]
+    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
+    clip, frame = tmp_path / "clip.mp4", tmp_path / "frame.png"
+    video = VideoSettings(width=270, height=480)
+    render_graphic(Graphic(**number()), clip, 1.5, style, font, video)
+    run_ffmpeg(["-ss", "1.2", "-i", str(clip), "-frames:v", "1", str(frame)])
+    picture = Image.open(frame).convert("RGB")
+    assert max(high for _, high in picture.getextrema()) > 180
+    for box in ((0, 0, 270, 150), (0, 330, 270, 480), (0, 0, 4, 480), (266, 0, 270, 480)):
+        assert max(high for _, high in picture.crop(box).getextrema()) <= 2  # compression noise
 
 
 def test_no_word_is_left_alone_on_the_last_line(config):
-    font = ImageFont.truetype(str(config.assets_dir / "fonts" / "Inter-Bold.ttf"), 64)
-    lines = balance("Free accounts storing over 5 GB", font, 960, 2)
+    font = ImageFont.truetype(str(config.assets_dir / "fonts" / "Poppins-Regular.ttf"), 64)
+    lines = balance("Free accounts storing over 5 GB", font, 800, 2)
     assert len(lines) == 2 and lines[1].endswith("5 GB") and len(lines[1].split()) >= 3
 
 
-def test_a_graphic_that_fails_is_replaced_by_footage(config, state, make_job, monkeypatch):
+def test_a_graphic_that_fails_gets_a_picture_instead(studio, make_job, monkeypatch):
     job = make_job(JobStatus.VOICED)
     scenes = job.script.lines
     scenes[1].graphic, scenes[2].graphic = Graphic(**number()), Graphic(**compare())
-    drawn = []
 
-    def render(graphic, dest, *args):
+    def plan(graphic, *args):
         if graphic.kind == "compare":
             raise GraphicError("too much text")
-        drawn.append(dest.name)
 
-    monkeypatch.setenv("COVERR_API_KEY", "test-key")
-    searched = []
-    monkeypatch.setattr(broll, "find_clip", lambda query, *a: searched.append(query))
-    monkeypatch.setattr(broll, "_simpler_queries", lambda *a: [])
-    monkeypatch.setattr(broll, "render_graphic", render)
-    monkeypatch.setattr(broll, "run_ffmpeg", lambda *a, **k: None)
-    style = config.channel.visual_styles[0]
-    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
-    paths = broll.gather_clips(job, [3.0] * len(scenes), style, font, config, state, None)
-    assert drawn == ["scene_01.mp4"] and len(paths) == len(scenes)
-    assert searched == [s.broll_query for i, s in enumerate(scenes) if i != 1]
+    monkeypatch.setattr(broll, "plan_graphic", plan)
+    assert studio.shoot(job)[:3] == ["drawing", "graphic", "drawing"]
     assert scenes[1].graphic and scenes[2].graphic is None
-
-
-def test_a_graphic_hides_the_scene_label(config):
-    style = config.channel.visual_styles[0]
-    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
-    scenes = [
-        Scene(text="a", broll_query="a", label="SHOWN"),
-        Scene(text="b", broll_query="b", label="HIDDEN", graphic=Graphic(**number())),
-    ]
-    captions = build_ass([], scenes, [0, 2, 4], style, font, VideoSettings())
-    assert "SHOWN" in captions and "HIDDEN" not in captions
 
 
 def test_ffmpeg_errors_are_reported_when_piping(tmp_path):

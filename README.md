@@ -8,7 +8,7 @@
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-4C7DE6?logo=python&logoColor=white)
 ![Made for YouTube Shorts](https://img.shields.io/badge/Made%20for-YouTube%20Shorts-D9733B?logo=youtubeshorts&logoColor=white)
 
-**Turns the day's tech news into YouTube Shorts.**<br>
+**Turns true hacker stories into YouTube Shorts.**<br>
 Free, self-hosted pipeline that writes, voices, and edits,<br>
 then waits for your one-tap Telegram approval before posting.
 
@@ -18,14 +18,14 @@ then waits for your one-tap Telegram approval before posting.
 
 ## How it works
 
-It's set up for AI and tech news:
+It's set up for true hacker stories, and the small mistakes behind them:
 
-1. Twice a day, it reads six news sources and picks stories that matter to your audience.
-2. It traces each story to its original source, such as a company announcement or government notice.
-3. It sends you the story with three possible takes. You tap one, or reply with your own.
-4. It writes the script from the original source, and checks every number against it.
-5. It makes the video: animated graphics for key numbers, changes, dates and quotes, and stock footage for the rest. If no clip fits, it draws an illustration.
-6. It edits for pace: a new picture every few seconds, zooms that land on spoken words, animated transitions, sound effects, and an ending that leads back into the opening.
+1. Twice a day, it reads Wikipedia articles about hacks, heists and scams, and picks the stories a stranger would stop for.
+2. It sends you each story with three possible takes. You tap one, or reply with your own.
+3. It writes the narration, edits it, and checks it against the article sentence by sentence. Anything it can't confirm is fixed, or pointed out to you.
+4. It plans a picture for every line: ink drawings, stock footage, animated numbers, dates and quotes, and chalk line animations.
+5. It prints everything in the same style: solid black, white and one accent color. Footage turns into halftone dots, so clips from anywhere look like one channel.
+6. It edits for pace: a new picture every few seconds, zooms that land on spoken words, facts stamped on the picture, sound effects, and an ending that leads back into the opening.
 7. You get the finished video to approve.
 
 Once enough videos are out, your own watch-time numbers guide the next scripts: the writer sees which openings held viewers and which lost them.
@@ -56,11 +56,11 @@ The command-line tool is called `autopilot`, so every command below starts with 
 cp -n config/channel.example.yaml config/channel.yaml
 ```
 
-Open `config/channel.yaml` and replace every `<...>` placeholder. Git ignores this file, so it stays off GitHub. News videos use the take you pick for each story. The opinions in this file are for videos made from your own ideas, so write things you really think.
+Open `config/channel.yaml` and replace every `<...>` placeholder. Git ignores this file, so it stays off GitHub. Each story uses the take you pick for it, so you can leave `opinions` empty unless you turn stories off.
 
-News sources are listed under `news` in `config/settings.yaml`. To make evergreen videos instead, set `enabled: false` there.
+The stories come from the Wikipedia categories under `stories` in `config/settings.yaml`. Change them to cover another subject, such as shipwrecks or art thefts, and adjust the niche and formats in `config/channel.yaml` to match. You can also add news feeds there. With `enabled: false`, the channel makes up its own topics.
 
-For calmer videos, set a style's `transition` to `smooth`, `fade` or `cut` in `config/channel.yaml`, or turn off `sound_effects` or lower `voice_speed` in `config/settings.yaml`.
+To change the color, set `accent_color` in `config/channel.yaml`. Everything else on screen stays black and white. For calmer videos, turn off `sound_effects` or lower `voice_speed` in `config/settings.yaml`.
 
 ## 3. Get the keys
 
@@ -72,11 +72,13 @@ Put each one in `.env`.
 | `GROQ_API_KEY` | [Groq console](https://console.groq.com/keys) |
 | `COVERR_API_KEY` | [Coverr](https://coverr.co/developers): sign up, then create an application. Free, no card needed |
 | `PIXABAY_API_KEY` | [Pixabay API page](https://pixabay.com/api/docs/): log in, and the key appears under **Parameters**. Used when Coverr has nothing that fits |
-| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | Optional, for AI illustrations. In the [Cloudflare dashboard](https://dash.cloudflare.com/), open **Workers AI → Use REST API**, choose **Create a Workers AI API Token**, and copy both values. The free plan is enough |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | For the ink drawings. Without them, scenes use footage and line animations instead. In the [Cloudflare dashboard](https://dash.cloudflare.com/), open **Workers AI → Use REST API**, choose **Create a Workers AI API Token**, and copy both values. The free plan is enough |
 | `TELEGRAM_BOT_TOKEN` | Message [@BotFather](https://t.me/BotFather) and send `/newbot` |
 | `TELEGRAM_CHAT_ID` | Send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `message.chat.id` |
 
 On Gemini's free tier, Google may use your prompts to improve its products.
+
+Gemini's better models only answer 20 free requests a day each. That's why `config/settings.yaml` lists several models: when one is busy or used up, the next takes over. A video needs 5 to 9 requests.
 
 ## 4. Connect YouTube
 
@@ -100,13 +102,13 @@ For runs on your own computer, you can put tracks in `assets/music/` instead. Gi
 
 ```bash
 python -m autopilot check
-python -m autopilot news --headlines   # what the sources have right now
-python -m autopilot news --dry-run     # the stories it would offer, with takes
-python -m autopilot produce            # sends stories to Telegram
-python -m autopilot review             # reads what you tapped
-python -m autopilot produce            # makes the video and sends it to you
-python -m autopilot review             # reads your approval
-python -m autopilot upload-due         # sends out what you approved
+python -m autopilot stories --list      # articles it could choose from
+python -m autopilot stories --dry-run   # the stories it would offer, with takes
+python -m autopilot produce             # sends stories to Telegram
+python -m autopilot review              # reads what you tapped
+python -m autopilot produce             # makes the video and sends it to you
+python -m autopilot review              # reads your approval
+python -m autopilot upload-due          # sends out what you approved
 ```
 
 `--dry-run` works on every command and never sends or uploads anything. Videos from `produce --dry-run` are saved, so a later `produce` will finish them and send them to you.
@@ -131,17 +133,17 @@ If you used the pipeline on your computer first, its `state/` folder isn't share
 
 ## Every day
 
-Pick a take on the stories that arrive, and review the finished videos. Taps take effect the next time the review workflow runs, usually within 15 to 30 minutes. Stories expire after 48 hours.
+Pick a take on the stories that arrive, and review the finished videos. Taps take effect the next time the review workflow runs, usually within 15 to 30 minutes. Stories expire after 14 days.
 
-**Before you approve a news video, open the source link in the message.** Numbers are checked automatically, and names that aren't in the source are flagged, but a script can still get the meaning wrong.
+**Before you approve a video, open the source link in the message.** Numbers are checked automatically, and an AI compares every sentence with the source, but it can still miss a wrong meaning. These stories are about real people, so be sure about anything that makes someone look guilty.
 
-An approved news video goes live about 30 minutes after it uploads. Other videos wait for your next publish slot.
+Approved videos go out at your next publish slot. If you add news feeds, set `publish: "soon"` in `config/settings.yaml` to publish about 30 minutes after the upload instead.
 
 | Send the bot | What happens |
 |---|---|
 | A tap on a story | Makes the video with that take, or skips the story |
 | A reply to a story | Uses your own take, or the source you link to |
-| `idea: ...` | Saved, and used before news stories |
+| `idea: ...` | Saved, and used before the stories |
 | `/status` | Shows the queue and upcoming publish times |
 | `/next` | Makes a video now |
 | `/pause`, `/resume` | Stops or restarts producing and uploading |
@@ -155,22 +157,22 @@ Send links in the order you were sent the videos, because each link goes to the 
 
 - `python -m autopilot check` shows what's wrong with each key or tool.
 - The bot tells you when a job has failed three times. `python -m autopilot run-job <id>` retries it.
-- **A model is unavailable:** change its name in `config/settings.yaml`.
+- **A model is unavailable:** remove it from the list in `config/settings.yaml`, or replace it with a newer one.
 - **YouTube sign-in failed:** run `get_youtube_token.py` again, and check that the consent screen is set to In production.
-- **No stories arrive:** run `python -m autopilot news --headlines` to see whether the sources are working.
+- **No stories arrive:** run `python -m autopilot stories --list` to see whether the sources are working.
 - **AUTOPILOT_KEY does not match:** the secret changed. Put the original key back, or delete the `state` branch to start fresh.
 - **Rendered file is gone:** GitHub keeps videos for 14 days, so review them before then.
 
-## Using other sites' news
+## Where the stories come from
 
-The pipeline uses news sites to find stories and takes the facts from original sources. It never uses their images, rejects scripts that copy their wording, and credits the source on screen and in the description.
+Facts are free for anyone to retell, but Wikipedia's wording is licensed ([CC BY-SA](https://en.wikipedia.org/wiki/Wikipedia:Reusing_Wikipedia_content)). So ShortLoom takes only the facts, rejects scripts that copy the wording, and names its source on screen and in the description. It asks for a few articles at a time, and waits when Wikipedia asks it to.
 
-Sites under `avoid_domains` are never read automatically, because their terms rule out commercial or AI use. Read the terms of the sites you do use before you monetize the channel.
+If you add news feeds, it uses them to find stories and takes the facts from the original source. It never uses their images. Sites under `avoid_domains` are never read automatically, because their terms rule out commercial or AI use. Read the terms of the sites you do use before you monetize the channel.
 
 ## Licenses
 
 ShortLoom is under the [MIT License](LICENSE).
 
-These parts have their own licenses: the fonts in `assets/fonts` (Montserrat and Inter) are under the SIL Open Font License, and the Kokoro-82M voice model is under Apache 2.0.
+These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, and the Kokoro-82M voice model is under Apache 2.0.
 
 Stock footage: [Videos by Coverr](https://coverr.co), under the [Coverr License](https://coverr.co/license), and videos from [Pixabay](https://pixabay.com), under the [Pixabay Content License](https://pixabay.com/service/license-summary/). Each source a video uses is credited in its description automatically. Coverr's free API requires that credit, so keep it there if you edit the description.

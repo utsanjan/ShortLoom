@@ -5,22 +5,33 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from autopilot import news, sealing, web
-from autopilot.config import NewsSource
+from autopilot import sealing, stories, web
+from autopilot.config import StorySource
 from autopilot.errors import AutopilotError, ConfigError, LLMError, ProviderError
-from autopilot.facts import copied_phrase, unsupported_names, unsupported_numbers
+from autopilot.facts import (
+    all_numbers_known,
+    copied_phrase,
+    unsupported_names,
+    unsupported_numbers,
+)
 from autopilot.llm.base import LLMClient
 from autopilot.metadata import write_metadata
-from autopilot.models import JobStatus, NewsItem, NewsStory, StoryStatus, Topic, now_utc
-from autopilot.news import Scout, card_buttons, card_text, parse_feed
+from autopilot.models import Graphic, JobStatus, Story, StoryItem, StoryStatus, Topic, now_utc
 from autopilot.review_bot import ReviewBot, parse_update
 from autopilot.schedule import publish_time
-from autopilot.scriptwriter import ScriptDraft, news_problems, news_warnings, write_script
+from autopilot.scriptwriter import (
+    NOT_CHECKED,
+    Narration,
+    source_problems,
+    story_warnings,
+    write_script,
+)
 from autopilot.state import State
+from autopilot.stories import Scout, card_buttons, card_text, parse_feed
 from autopilot.topics import mark_used, pick_topic
 from autopilot.utils.logging import JsonFormatter
 from autopilot.web import Page
-from conftest import METADATA, SCRIPT, FakeProvider
+from conftest import METADATA, NARRATION, FakeProvider, narration
 
 SOURCE = "Konami confirmed that 2,240,000 accounts were exposed in December. " + "detail " * 90
 TAKES = ["Change your password today.", "Delete accounts you never use.", "Stop reusing passwords."]
@@ -28,10 +39,10 @@ TAKES = ["Change your password today.", "Delete accounts you never use.", "Stop 
 
 def item(title="Konami breach hits players", url="https://www.medianama.com/a", hours=3):
     published = now_utc() - timedelta(hours=hours)
-    return NewsItem(source="MediaNama", title=title, url=url, published=published)
+    return StoryItem(source="MediaNama", title=title, url=url, published=published)
 
 
-def make_story(**changes) -> NewsStory:
+def make_story(**changes) -> Story:
     values = {
         "headline": "Konami says player accounts leaked",
         "why": "You may have an account",
@@ -44,7 +55,7 @@ def make_story(**changes) -> NewsStory:
         "status": StoryStatus.WAITING,
         "message_id": 7,
     }
-    return NewsStory(**{**values, **changes})
+    return Story(**{**values, **changes})
 
 
 # Facts
@@ -55,6 +66,16 @@ def test_numbers_must_be_in_the_source():
     assert unsupported_numbers("5000 accounts", SOURCE) == ["5000"]
     assert unsupported_numbers("a 5% rise for ₹9", SOURCE) == ["5", "9"]
     assert unsupported_numbers(f"in {now_utc().year}", SOURCE) == []
+
+
+def test_numbers_spelled_out_in_the_source_count():
+    source = "Fifty terminals, nine seconds, twenty-five calls, three hundred thousand computers."
+    assert unsupported_numbers("50 and 25, then 300,000", source) == []
+    assert unsupported_numbers("51 of 30,000", source) == ["51", "30000"]
+    assert all_numbers_known("9 seconds", source) and not all_numbers_known("8 seconds", source)
+    assert all_numbers_known("250", "two hundred and fifty") and all_numbers_known(
+        "100", "a hundred"
+    )
 
 
 def test_names_and_copied_wording():
@@ -68,13 +89,20 @@ def test_names_and_copied_wording():
     assert copied_phrase("one two three four five six seven", [long]) is None
 
 
-def test_news_scripts_are_checked_against_the_source():
-    data = copy.deepcopy(SCRIPT)
-    assert news_problems(ScriptDraft.model_validate(data), make_story()) == []
-    data["lines"][1]["text"] = "Over 9000 people were hit."
-    data["lines"][2]["text"] = "Konami confirmed that 2,240,000 accounts were exposed in December."
-    problems = news_problems(ScriptDraft.model_validate(data), make_story())
-    assert "9000 is not in the source" in problems[0] and "copied" in problems[1]
+def test_scripts_are_checked_against_the_source():
+    def problems(*changed: str, source: str = SOURCE) -> list[str]:
+        lines = [NARRATION["lines"][0], *changed, *NARRATION["lines"][len(changed) + 1 :]]
+        draft = Narration.model_validate(narration(lines=lines))
+        return source_problems(draft, make_story(source_text=source))
+
+    assert problems() == []
+    copied = "Konami confirmed that 2,240,000 accounts were exposed in December."
+    first, second = problems("Over 9000 people were hit.", copied)
+    assert "9000 is not in the source" in first and "copied" in second
+    claim = "Online posts claim you have to pay."
+    assert "doesn't report 'Online posts'" in problems(claim)[0]
+    assert problems(claim, source=SOURCE + "It said online posts were wrong.") == []
+    assert "replace 'tomorrow'" in problems("Accounts close tomorrow.")[0]
 
 
 # Reading the web
@@ -104,6 +132,15 @@ def test_page_text_and_links():
     assert ("the notice", "https://konami.com/n/1") in page.links
 
 
+def test_unproven_claims_are_flagged_for_me(make_job):
+    script = make_job(JobStatus.SCRIPTED).script
+    story = make_story(source_text="Two men allegedly moved the money.")
+    (warning,) = [w for w in story_warnings(script, story) if "alleged" in w]
+    assert "states nothing unproven" in warning
+    script.lines[0].text = "Two men allegedly moved the money."
+    assert not any("unproven" in w for w in story_warnings(script, story))
+
+
 # Feeds
 
 
@@ -113,27 +150,79 @@ def test_feed_parsing_drops_undated_entries():
       <description><![CDATA[<p>Some <b>text</b></p>]]></description>
       <pubDate>Sun, 20 Dec 2026 04:00:00 GMT</pubDate></item>
     <item><title>No date</title><link>https://a.com/2</link></item></channel></rss>"""
-    (entry,) = parse_feed(NewsSource(name="A", url="https://a.com/feed"), body)
+    (entry,) = parse_feed(StorySource(name="A", url="https://a.com/feed"), body)
     assert (entry.title, entry.summary) == ("A & B", "Some text")
     assert entry.published == datetime(2026, 12, 20, 4, tzinfo=UTC)
 
 
 def test_old_headlines_are_dropped_and_one_bad_feed_is_tolerated(config, monkeypatch):
-    feeds = {"MediaNama": [item(hours=2), item(url="https://m.com/old", hours=80)]}
-    monkeypatch.setattr(news, "_fetch", lambda source: feeds.get(source.name, []))
-    assert [i.url for i in news.collect(config.settings.news)] == ["https://www.medianama.com/a"]
+    settings = config.settings.stories
+    settings.sources = [StorySource(name=name, url="https://a.com/feed") for name in ("A", "B")]
+    feeds = {"A": [item(hours=2), item(url="https://m.com/old", hours=80)]}
+    monkeypatch.setattr(stories, "_fetch", lambda source, seen: feeds.get(source.name, []))
+    assert [i.url for i in stories.collect(settings)] == ["https://www.medianama.com/a"]
+    assert stories.collect(settings, {"https://www.medianama.com/a"}) == []
     feeds.clear()
-    with pytest.raises(AutopilotError, match="None of the news sources"):
-        news.collect(config.settings.news)
+    with pytest.raises(AutopilotError, match="None of the story sources"):
+        stories.collect(settings)
+
+
+# Wikipedia
+
+TYPO = "https://en.wikipedia.org/wiki/Bangladesh_Bank_robbery"
+
+
+def test_wikipedia_offers_unseen_articles_that_hold_a_story(config, monkeypatch):
+    def page(title, length=20_000):
+        return {"title": title, "length": length, "extract": f"{title} was real."}
+
+    pages = [page("Bangladesh Bank robbery"), page("Samy (computer worm)")]
+    pages += [page("Seen before"), page("Stub", length=900), page("List of hacks")]
+    asked = []
+
+    def answer(**params):
+        asked.append(params)
+        if params.get("list"):
+            return {"categorymembers": [{"title": p["title"]} for p in pages]}
+        wanted = params["titles"].split("|")
+        return {"pages": [p for p in pages if p["title"] in wanted]}
+
+    monkeypatch.setattr(stories, "wikipedia", answer)
+    seen = {"https://en.wikipedia.org/wiki/Seen_before"}
+    found = stories.collect(config.settings.stories, seen)
+    offered = {i.title: i for i in found}
+    assert offered.keys() == {"Samy (computer worm)", "Bangladesh Bank robbery"}
+    typo = offered["Bangladesh Bank robbery"]
+    assert typo.url == TYPO and typo.published is None and typo.summary.endswith("was real.")
+    assert len(asked) == stories.WIKI_CATEGORIES + 1  # it limits how often we may ask
+
+
+def test_wikipedia_article_text_leaves_out_the_end_matter(monkeypatch):
+    text = "A typo stopped it.\n\n\n== Aftermath ==\nOne arrest.\n\n== See also ==\nOther heists"
+    asked = {}
+
+    def answer(host, **params):
+        asked.update(params, host=host)
+        return {"pages": [{"extract": text}]}
+
+    monkeypatch.setattr(web, "wikipedia", answer)
+    page = web.read_page(TYPO.replace("en.", "en.m."))
+    assert "Aftermath:\nOne arrest." in page.text and "Other heists" not in page.text
+    assert (asked["host"], asked["titles"]) == ("en.wikipedia.org", "Bangladesh Bank robbery")
+
+
+def test_wikipedia_needs_a_category():
+    with pytest.raises(ValueError, match="at least one category"):
+        StorySource(name="W", type="wikipedia")
 
 
 # Scouting
 
 PICKS = {
     "stories": [
-        {"ids": [1], "headline": "Konami says player accounts leaked", "relevance": 9,
+        {"ids": [1], "headline": "Konami says player accounts leaked", "interest": 9,
          "why": "Yours may be one"},
-        {"ids": [2], "headline": "A chip firm changes its board", "relevance": 2,
+        {"ids": [2], "headline": "A chip firm changes its board", "interest": 2,
          "why": "Industry only"},
     ]
 }  # fmt: skip
@@ -153,16 +242,20 @@ PAGES = {
 
 @pytest.fixture
 def scout(config, state, bot, monkeypatch):
-    config.settings.news.enabled = True
+    config.settings.stories.enabled = True
+    feed = StorySource(name="MediaNama", url="https://www.medianama.com/feed/")
+    config.settings.stories.sources = [feed]
     headlines = [item(), item("Chip board changes", "https://www.medianama.com/b")]
-    monkeypatch.setattr(news, "collect", lambda settings: headlines)
+    monkeypatch.setattr(
+        stories, "collect", lambda settings, seen: [h for h in headlines if h.url not in seen]
+    )
 
     def read(url, *, respect_robots=True):
         if url not in PAGES:
             raise ProviderError("gone")
         return PAGES[url]
 
-    monkeypatch.setattr(news, "read_page", read)
+    monkeypatch.setattr(stories, "read_page", read)
 
     def make(**answers):
         replies = {"StoryPicks": PICKS, "SourceChoices": CHOICES, "AnglesList": ANGLES, **answers}
@@ -185,6 +278,18 @@ def test_story_is_traced_to_its_source_and_offered(scout, state, bot):
     assert "- Konami says player accounts leaked" in provider.prompts[-1]
 
 
+def test_an_article_is_its_own_source(scout, bot, monkeypatch):
+    article = StoryItem(source="Wikipedia", title="Konami breach", url=TYPO)
+    monkeypatch.setattr(stories, "collect", lambda settings, seen: [article])
+    monkeypatch.setitem(PAGES, TYPO, Page(TYPO, SOURCE))
+    scouting, provider = scout(StoryPicks={"stories": PICKS["stories"][:1]})
+    (story,) = scouting.run()
+    assert (story.status, story.publisher) == (StoryStatus.WAITING, "Wikipedia")
+    assert story.source_url == TYPO and len(provider.prompts) == 2  # no need to trace it
+    assert "(Wikipedia) Konami breach" in provider.prompts[0]
+    assert bot.messages[0].count(TYPO) == 1  # not listed twice
+
+
 def test_story_without_a_source_waits_for_me(scout, bot):
     none = {"choices": [{"story": 1, "link": None, "publisher": ""}]}
     (story,) = scout(SourceChoices=none)[0].run()
@@ -200,7 +305,7 @@ def test_full_queue_and_open_stories_stop_the_search(scout, state):
 
 
 def test_old_stories_expire(scout, state):
-    state.stories = [make_story(created_at=now_utc() - timedelta(hours=60))]
+    state.stories = [make_story(created_at=now_utc() - timedelta(days=15))]
     scout()[0].run(queue_full=True)
     assert state.stories[0].status == StoryStatus.EXPIRED
 
@@ -291,26 +396,22 @@ def test_choosing_while_paused_does_not_start_a_run(choose, state):
 
 
 def test_only_chosen_stories_become_videos(config, state, llm):
-    config.settings.news.enabled = True
+    config.settings.stories.enabled = True
     state.stories = [make_story()]
     assert pick_topic(config, state, llm) == (None, [])
     state.stories[0].status, state.stories[0].take = StoryStatus.READY, TAKES[0]
     topic, _ = pick_topic(config, state, llm)
-    assert (topic.source, topic.angle) == ("news", TAKES[0])
+    assert (topic.source, topic.angle) == ("story", TAKES[0])
     mark_used(topic, state)
     assert state.stories[0].status == StoryStatus.USED
 
 
-def test_news_script_and_metadata_use_the_source(config, state, make_job):
-    take = "Tutorials should teach copying on day one"
-    story = make_story(take=take, source_text=SOURCE + " 4")
-    state.stories = [story]
-    topic = Topic(title=story.headline, angle=take, source="news", story_id=story.id)
-    job = make_job(JobStatus.IDEA, topic=topic, script=None)
+def test_script_and_metadata_use_the_source(config, state, make_job):
+    story, job = story_job(state, make_job)
     provider = FakeProvider()
     job.script = write_script(job, config, state, LLMClient([provider]))
     assert "<source>" in provider.prompts[0] and "Type hints" not in provider.prompts[0]
-    assert "Python" in news_warnings(job.script, story)[0]
+    assert "Python" in story_warnings(job.script, story)[0]
     meta = write_metadata(job, config, LLMClient([FakeProvider()]), story)
     assert "Source: Konami, https://konami.com/notice" in meta.description
     assert "Seen on MediaNama" in meta.description
@@ -319,9 +420,67 @@ def test_news_script_and_metadata_use_the_source(config, state, make_job):
         write_metadata(job, config, LLMClient([FakeProvider(VideoMetadata=bad)]), story)
 
 
-def test_news_is_published_soon_but_respects_the_daily_limit(config, state, make_job):
+def story_job(state, make_job, take="Tutorials should teach copying on day one"):
+    story = make_story(take=take, source_text=SOURCE + " 4")
+    state.stories = [story]
+    topic = Topic(title=story.headline, angle=take, source="story", story_id=story.id)
+    return story, make_job(JobStatus.IDEA, topic=topic, script=None)
+
+
+def test_what_the_source_does_not_say_is_fixed(config, state, make_job):
+    story, job = story_job(state, make_job)
+    doubt = {"sentence": NARRATION["lines"][2], "problem": "The source says one name."}
+    provider = FakeProvider(
+        Narration=[NARRATION, NARRATION, narration(hook="Fixed hook")],
+        FactCheck=[{"doubts": [doubt]}, {"doubts": []}],
+    )
+    script = write_script(job, config, state, LLMClient([provider]))
+    assert script.hook == "Fixed hook" and script.doubts == []
+    _, _, check, fix, recheck, board = provider.prompts
+    assert story.source_text in check and NARRATION["lines"][2] in check
+    assert "The source says one name." in fix and "[Fixed hook]" in recheck
+    assert "<source>" in board
+
+
+def test_a_fix_that_makes_things_worse_is_not_kept(config, state, make_job):
+    _, job = story_job(state, make_job)
+    doubt = {"sentence": "Both names.", "problem": "The source says one."}
+    provider = FakeProvider(
+        Narration=[NARRATION, *(narration(hook=hook) for hook in ("Edited", "Worse", "Fixed"))],
+        FactCheck=[{"doubts": [doubt]}, {"doubts": [doubt, doubt]}, {"doubts": []}],
+    )
+    script = write_script(job, config, state, LLMClient([provider]))
+    assert script.hook == "Fixed" and script.doubts == []
+    second_fix = provider.prompts[5]
+    assert '"Edited"' in second_fix and "Worse" not in second_fix
+
+
+def test_doubts_that_remain_reach_me(config, state, make_job):
+    story, job = story_job(state, make_job)
+    doubts = {"doubts": [{"sentence": "Both names.", "problem": "The source says one."}]}
+    provider = FakeProvider(
+        Narration=[NARRATION, NARRATION, ProviderError("down")], FactCheck=[doubts, doubts]
+    )
+    script = write_script(job, config, state, LLMClient([provider]))
+    assert story_warnings(script, story)[0] == '"Both names." The source says one.'
+    provider = FakeProvider(FactCheck=ProviderError("down"))
+    script = write_script(job, config, state, LLMClient([provider]))
+    assert script.doubts == [NOT_CHECKED]
+
+
+def test_the_first_word_of_a_graphic_is_not_taken_for_a_name(config, state, make_job):
+    story, job = story_job(state, make_job)
+    script = write_script(job, config, state, LLMClient([FakeProvider()]))
+    before = story_warnings(script, story)
+    for scene, title in zip(script.lines[1:3], ("Bogus records", "Phony secretary"), strict=True):
+        scene.graphic = Graphic(kind="list", title=title, items=[{"label": "Seen"}] * 2)
+    assert story_warnings(script, story) == before
+
+
+def test_stories_can_go_out_soon_but_respect_the_daily_limit(config, state, make_job):
+    config.settings.stories.publish = "soon"
     now = datetime(2026, 12, 20, 9, 2, 30, tzinfo=UTC)
-    job = make_job(JobStatus.APPROVED, topic=Topic(title="x", source="news"))
+    job = make_job(JobStatus.APPROVED, topic=Topic(title="x", source="story"))
     soon = publish_time(job, config, state, now)
     assert soon == datetime(2026, 12, 20, 9, 35, tzinfo=UTC)
     for hour in (10, 11):
@@ -397,3 +556,7 @@ def test_public_logs_hide_text(monkeypatch):
     assert "Secret" not in render("Picked %r (%d)", "Secret title", 3)
     assert "HTTP 503" in render("x: %s", ProviderError("HTTP 503"))
     assert "Secret" not in render("x: %s", LLMError("Secret line"), exc=LLMError("Secret line"))
+
+
+def test_short_month_names_are_not_unknown_names():
+    assert unsupported_names("Apply by 28 Feb, then wait until Jun.", "by 28 February 2027") == []

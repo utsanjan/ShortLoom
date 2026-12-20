@@ -12,8 +12,36 @@ COPY_LENGTH = 8  # this many words in a row counts as copying
 COMMON = frozenset(
     "i i'm i'd i'll i've ai app apps api india indian indians english hindi pc tv usb wifi ok "
     "january february march april may june july august september october november december "
+    "jan feb mar apr jun jul aug sep sept oct nov dec "
     "monday tuesday wednesday thursday friday saturday sunday".split()
 )
+SMALL = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen"
+).split()
+TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+VALUES = {word: value for value, word in enumerate(SMALL)} | {
+    word: 10 * value for value, word in enumerate(TENS, 2)
+}
+SCALES = {"hundred": 100, "thousand": 1000, "million": 1_000_000, "billion": 1_000_000_000}
+NUMBER_WORD = f"(?:{'|'.join([*VALUES, *SCALES])})"
+SPELLED = re.compile(rf"\b{NUMBER_WORD}(?:(?:[\s-]+|\s+and\s+){NUMBER_WORD})*\b", re.IGNORECASE)
+
+
+def _spelled(text: str) -> set[str]:
+    """Numbers written as words. A source's "fifty" allows "50" in the script."""
+    found = set()
+    for run in SPELLED.findall(text):
+        total = part = 0
+        for word in re.findall(r"[a-z]+", run.lower()):
+            if word in VALUES:
+                part += VALUES[word]
+            elif word == "hundred":
+                part = max(part, 1) * 100
+            elif word in SCALES:
+                total, part = total + max(part, 1) * SCALES[word], 0
+        found.add(str(total + part))
+    return found
 
 
 def _numbers(text: str) -> dict[str, bool]:
@@ -27,7 +55,7 @@ def _numbers(text: str) -> dict[str, bool]:
 
 def unsupported_numbers(text: str, source: str) -> list[str]:
     """Numbers missing from the source. Small plain ones pass: they are often just counts."""
-    known = _numbers(source)
+    known = _numbers(source).keys() | _spelled(source)
     year = str(now_utc().year)
     return [
         value
@@ -38,7 +66,7 @@ def unsupported_numbers(text: str, source: str) -> list[str]:
 
 def all_numbers_known(text: str, source: str) -> bool:
     """Stricter than `unsupported_numbers`: small numbers count too."""
-    return _numbers(text).keys() <= _numbers(source).keys()
+    return _numbers(text).keys() <= _numbers(source).keys() | _spelled(source)
 
 
 def is_exact_quote(quote: str, source: str) -> bool:

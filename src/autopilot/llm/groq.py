@@ -8,29 +8,32 @@ API = "https://api.groq.com/openai/v1"
 
 
 class GroqProvider:
-    name = "groq"
-
     def __init__(self, model: str):
-        self.model = model
+        self.name = self.model = model
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {require_env('GROQ_API_KEY')[0]}"}
 
     def complete(self, prompt: str, *, job_id: str | None = None) -> str:
-        response = request(
-            "POST",
-            f"{API}/chat/completions",
-            what="Groq",
-            job_id=job_id,
-            attempts=3,
-            timeout=120,
-            headers=self._headers(),
-            json={
-                "model": self.model,
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"},
-            },
-        )
+        try:
+            response = request(
+                "POST",
+                f"{API}/chat/completions",
+                what="Groq",
+                job_id=job_id,
+                attempts=6,  # the free tokens per minute only cover about one script
+                timeout=120,
+                headers=self._headers(),
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "response_format": {"type": "json_object"},
+                },
+            )
+        except ProviderError as exc:
+            if "json_validate_failed" in str(exc):
+                return ""  # it wrote broken JSON, so the caller should ask again
+            raise
         try:
             return response.json()["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError) as exc:

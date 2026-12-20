@@ -7,7 +7,7 @@ import re
 from autopilot.config import Config
 from autopilot.facts import unsupported_numbers
 from autopilot.llm.base import JSONGenerator, load_prompt
-from autopilot.models import NewsStory, VideoJob, VideoMetadata
+from autopilot.models import Story, VideoJob, VideoMetadata
 
 MAX_TITLE = 70
 MAX_TAG_CHARS = 450  # YouTube allows 500, counting separators and quotes
@@ -40,7 +40,7 @@ def _limit_tags(tags: list[str]) -> list[str]:
 
 
 def write_metadata(
-    job: VideoJob, config: Config, llm: JSONGenerator, story: NewsStory | None = None
+    job: VideoJob, config: Config, llm: JSONGenerator, story: Story | None = None
 ) -> VideoMetadata:
     assert job.script
     script = job.script.full_text

@@ -37,9 +37,9 @@ def next_free_slot(schedule: Schedule, taken: list[datetime], now: datetime) -> 
 
 
 def publish_time(job: VideoJob, config: Config, state: State, now: datetime) -> datetime:
-    """News goes out as soon as YouTube has processed it. Everything else waits for a slot."""
+    """Everything waits for a slot, unless stories are set to go out "soon", as news should."""
     schedule, taken = config.channel.schedule, taken_slots(state)
-    if job.topic.source == "news" and config.settings.news.publish == "soon":
+    if job.topic.source == "story" and config.settings.stories.publish == "soon":
         soon = now + LEAD
         soon = soon.replace(second=0, microsecond=0) + timedelta(minutes=-soon.minute % 5 or 5)
         day = soon.astimezone(ZoneInfo(schedule.timezone)).date()

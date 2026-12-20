@@ -1,57 +1,17 @@
-"""What keeps a Short moving: transitions, snap zooms and sound effects."""
+"""What keeps a Short moving: snap zooms on spoken words, and sound effects."""
 
 from __future__ import annotations
 
-import random
 from pathlib import Path
-from typing import NamedTuple
 
 import numpy as np
 
-from autopilot.models import Scene, Word
+from autopilot.models import Word
 
-# FFmpeg xfade names. "cut" and "fade" styles use no entry here.
-TRANSITIONS = {
-    "punchy": ("slideup", "zoomin", "slideleft", "slidedown", "slideright"),
-    "smooth": ("smoothup", "circleopen", "smoothleft", "fade", "smoothdown"),
-}
-TRANSITION_FRAMES = {"punchy": 6, "smooth": 9, "fade": 5}
 SHOT_SECONDS = 2.2  # roughly how long a picture may stay the same
 ZOOM = 0.16  # how far a snap zoom goes in
 SNAP = 0.13  # seconds a snap zoom takes
 RATE = 48000
-
-
-class Transition(NamedTuple):
-    kind: str
-    frames: int
-
-    @property
-    def animated(self) -> bool:
-        return self.frames > 1
-
-
-CUT = Transition("fade", 1)  # one frame of overlap looks like a hard cut
-
-
-def plan_transitions(scenes: list[Scene], style: str, seed: str) -> list[Transition]:
-    """One per scene change. Plain cuts stay in between, because constant effects stop working."""
-    count = len(scenes) - 1
-    if style == "cut":
-        return [CUT] * count
-    if style == "fade":
-        return [Transition("fade", TRANSITION_FRAMES["fade"])] * count
-    kinds = list(TRANSITIONS[style])
-    random.Random(seed).shuffle(kinds)
-    plan: list[Transition] = []
-    used = 0
-    for index in range(1, count + 1):
-        if scenes[index].graphic or index % 2 == 0:
-            plan.append(Transition(kinds[used % len(kinds)], TRANSITION_FRAMES[style]))
-            used += 1
-        else:
-            plan.append(CUT)
-    return plan
 
 
 def snap_times(words: list[Word], start: float, end: float) -> list[float]:
@@ -78,6 +38,14 @@ def snap_zoom(times: list[float], fps: int, opening: bool = False) -> str:
     if opening:
         parts.append(f"+0.2*pow(max(1-on/{fps}/0.45,0),2)")
     return "".join(parts)
+
+
+def zoom_at(t: float, times: list[float]) -> float:
+    """The same zoom as a number, for frames that are drawn here."""
+    zoom = 1.0
+    for index, at in enumerate(times):
+        zoom += (ZOOM if index % 2 == 0 else -ZOOM) * min(max((t - at) / SNAP, 0), 1)
+    return zoom
 
 
 # Sound effects. They are made here, so there's nothing to license.
@@ -124,23 +92,54 @@ def _riser(rng: np.random.Generator) -> np.ndarray:
     return (_band_noise(rng, count, 1500, 6000) + 0.4 * _sweep(220, 880, 0.9)[:count]) * swell
 
 
-SOUNDS = {"whoosh": (_whoosh, 0.7), "pop": (_pop, 0.55), "hit": (_hit, 1.0), "riser": (_riser, 0.5)}
+def _scratch(rng: np.random.Generator) -> np.ndarray:
+    """Chalk on a board: a few quick strokes."""
+    count = int(RATE * 0.42)
+    t = np.linspace(0, 1, count, endpoint=False)
+    strokes = np.abs(np.sin(np.pi * 4.5 * t)) ** 0.7 * np.exp(-((t - 0.42) ** 2) / 0.1)
+    return _band_noise(rng, count, 2200, 7000) * strokes
+
+
+def _thump(rng: np.random.Generator) -> np.ndarray:
+    """A rubber stamp landing on paper."""
+    wave = _sweep(190, 70, 0.16)
+    wave *= np.exp(-np.linspace(0, 7, len(wave)))
+    return wave + 0.5 * _band_noise(rng, len(wave), 900, 2600) * np.exp(
+        -np.linspace(0, 40, len(wave))
+    )
+
+
+SOUNDS = {
+    "whoosh": (_whoosh, 0.6),
+    "pop": (_pop, 0.5),
+    "hit": (_hit, 1.0),
+    "riser": (_riser, 0.5),
+    "scratch": (_scratch, 0.45),
+    "thump": (_thump, 0.8),
+}
+# What each kind of scene sounds like, and how long after its start.
+ENTRANCES = {
+    "drawing": ("scratch", 0.0),
+    "lines": ("scratch", 0.0),
+    "clip": ("whoosh", -0.1),
+    "graphic": ("pop", 0.22),
+}
 
 
 def plan_sounds(
-    scenes: list[Scene], cuts: list[float], transitions: list[Transition]
+    kinds: list[str],
+    cuts: list[float],
+    stamps: list[float] = (),  # type: ignore[assignment]
 ) -> list[tuple[float, str]]:
-    """(start time, sound): a hit on the hook, whooshes, pops on graphics, a riser to the payoff."""
+    """(start time, sound): a hit on the hook, one per scene and stamp, and a riser to the end."""
     sounds = [(0.0, "hit")]
-    last = len(scenes) - 1
-    for index in range(1, len(scenes)):
-        if index == last and cuts[index] - cuts[index - 1] > 1.2:
+    for index, kind in enumerate(kinds[1:], 1):
+        if index == len(kinds) - 1 and cuts[index] - cuts[index - 1] > 1.2:
             sounds.append((cuts[index] - 0.9, "riser"))
-        if transitions[index - 1].animated:
-            sounds.append((cuts[index] - 0.1, "whoosh"))
-        if scenes[index].graphic:
-            sounds.append((cuts[index] + 0.22, "pop"))
-    return sounds
+        if kind in ENTRANCES:
+            name, after = ENTRANCES[kind]
+            sounds.append((cuts[index] + after, name))
+    return sounds + [(at, "thump") for at in stamps]
 
 
 def write_sounds(sounds: list[tuple[float, str]], total: float, dest: Path) -> Path:

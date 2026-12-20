@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 import yaml
 
+from autopilot import broll
 from autopilot.config import ChannelConfig, Config, load_settings
+from autopilot.errors import ProviderError
 from autopilot.llm.base import LLMClient
 from autopilot.models import Scene, Script, Topic, VideoJob, VideoMetadata
 from autopilot.state import State
@@ -21,17 +24,15 @@ SCRIPT = {
     "lines": [
         {"text": "Your Python list is lying to you.", "broll_query": "confused student laptop",
          "label": "MISTAKE"},
-        {"text": "Most beginners write b equals a and think they made a copy. They didn't.",
+        {"text": "Beginners write b equals a and think they made a copy. They didn't.",
          "broll_query": "typing laptop night", "label": None},
-        {"text": "Both names point at the same list. Change one, and the other changes too.",
+        {"text": "Both names point at the same list. Change one, and both change.",
          "broll_query": "twin mirrors", "label": None},
-        {"text": "Try it. Append the number 4 to b, then print a. Surprise: the 4 is in there.",
+        {"text": "Append the number 4 to b, then print a. The 4 is there.",
          "broll_query": "computer screen closeup", "label": None},
-        {"text": "I think tutorials should teach this on day one, before loops, because copying "
-                 "causes so many weird bugs.",
+        {"text": "I think tutorials should teach copying on day one, before loops.",
          "broll_query": "teacher whiteboard", "label": None},
-        {"text": "The fix is tiny. Write a dot copy, with brackets, and now you really have two "
-                 "lists.",
+        {"text": "The fix is tiny. Write a dot copy, and you really have two lists.",
          "broll_query": "repair tools desk", "label": "FIX"},
     ],
     "cta": "Open your last project and look for one of these.",
@@ -39,6 +40,23 @@ SCRIPT = {
     "take_source": OPINION,
     "cluster": "python basics",
 }  # fmt: skip
+
+
+def narration(script: dict = SCRIPT, **changes) -> dict:
+    """A script's words, the way a model returns them."""
+    fields = {name: script[name] for name in ("hook", "cta", "take_line", "take_source", "cluster")}
+    lines = [line["text"] for line in script["lines"]]
+    thoughts = {"plan": "Follow the list.", "openings": lines[:3]}
+    return {**thoughts, "lines": lines, **fields, **changes}
+
+
+def storyboard(script: dict = SCRIPT) -> dict:
+    """A script's pictures, the way a model returns them."""
+    scenes = [{name: line[name] for name in line if name != "text"} for line in script["lines"]]
+    return {"scenes": scenes}
+
+
+NARRATION, STORYBOARD = narration(), storyboard()
 METADATA = {
     "title": "Why your Python list copy isn't a copy",
     "description": "b = a doesn't copy a list.\nHere is the fix.",
@@ -58,7 +76,10 @@ class FakeProvider:
     name = "fake"
 
     def __init__(self, **answers):
-        self.answers = {"ScriptDraft": SCRIPT, "VideoMetadata": METADATA, "TopicList": TOPICS}
+        self.answers = {
+            "Narration": NARRATION, "Storyboard": STORYBOARD, "FactCheck": {"doubts": []},
+            "VideoMetadata": METADATA, "TopicList": TOPICS,
+        }  # fmt: skip
         self.answers.update(answers)
         self.prompts: list[str] = []
 
@@ -66,10 +87,11 @@ class FakeProvider:
         self.prompts.append(prompt)
         schema = json.loads(prompt.rsplit("schema:\n", 1)[1].split("\n\nYour previous")[0])
         answer = self.answers[schema["title"]]
-        if isinstance(answer, list):
-            answer = answer.pop(0)
-        if answer is SCRIPT:  # a real model is told not to reuse a closing line
-            answer = {**SCRIPT, "cta": f"{SCRIPT['cta']} Take {len(self.prompts)}."}
+        if isinstance(answer, list):  # an error at the end of the list stays
+            stays = len(answer) == 1 and isinstance(answer[0], Exception)
+            answer = answer[0] if stays else answer.pop(0)
+        if answer is NARRATION:  # a real model is told not to reuse a closing line
+            answer = {**NARRATION, "cta": f"{NARRATION['cta']} Take {len(self.prompts)}."}
         if isinstance(answer, Exception):
             raise answer
         return answer if isinstance(answer, str) else json.dumps(answer)
@@ -100,6 +122,57 @@ class FakeBot:
 
     def set_buttons(self, message_id, buttons):
         pass
+
+
+class Studio:
+    """Runs `gather_shots` with searching, drawing and rendering replaced by notes."""
+
+    def __init__(self, config, state):
+        self.config, self.state = config, state
+        self.found: dict[str, broll.Clip] = {}  # what a search finds
+        self.simpler: list[str] = []  # the searches suggested for scenes that found nothing
+        self.pictures = 99  # how many can be drawn before the allowance is used up
+        self.searched: list[str] = []
+        self.drawn: list[str] = []
+        self.motions: list[tuple] = []  # the dot's start and end, and whether the hook is up
+        self._lock = threading.Lock()  # pictures are asked for in parallel
+
+    def find_clip(self, query, seconds, avoid, provider, *args):
+        self.searched.append(query)
+        return self.found.get(query)
+
+    def illustrate(self, subject, dest, job_id):
+        with self._lock:
+            if len(self.drawn) >= self.pictures:
+                raise ProviderError("HTTP 429")
+            self.drawn.append(subject)
+        return dest
+
+    def render_motion(self, name, dest, seconds, style, video, start, end, hook_until, job_id):
+        self.motions.append((start, end, hook_until > 0))
+        return (float(len(self.motions)), 0.0)
+
+    def shoot(self, job) -> list[str]:
+        style = self.config.channel.visual_styles[0]
+        font = self.config.assets_dir / "fonts" / f"{style.font}.ttf"
+        lengths = [3.0] * len(job.script.lines)
+        shots = broll.gather_shots(job, lengths, style, font, self.config, self.state, None)
+        return [shot.kind for shot in shots]
+
+
+@pytest.fixture
+def studio(config, state, monkeypatch) -> Studio:
+    """Footage and drawing are both available, but searches find nothing until told to."""
+    studio = Studio(config, state)
+    monkeypatch.setenv("COVERR_API_KEY", "test-key")
+    monkeypatch.setattr(broll, "enabled", lambda: True)
+    for name in ("find_clip", "illustrate", "render_motion"):
+        monkeypatch.setattr(broll, name, getattr(studio, name))
+    monkeypatch.setattr(broll, "_simpler_queries", lambda scenes, *a: studio.simpler[: len(scenes)])
+    monkeypatch.setattr(broll, "measure_tone", lambda source: broll.Tone(0, 255, 1))
+    for name in ("download", "run_ffmpeg", "render_graphic", "render_drawing"):
+        monkeypatch.setattr(broll, name, lambda *a, **k: None)
+    return studio
 
 
 @pytest.fixture(autouse=True)
@@ -136,7 +209,7 @@ def config(tmp_path, channel_data) -> Config:
     shutil.copytree(REPO / "prompts", tmp_path / "prompts")
     shutil.copytree(REPO / "assets" / "fonts", tmp_path / "assets" / "fonts")
     settings = load_settings(REPO)
-    settings.news.enabled = False  # the news tests turn it on
+    settings.stories.enabled = False  # the story tests turn it on
     return Config(
         channel=ChannelConfig.model_validate(channel_data), settings=settings, root=tmp_path
     )
@@ -167,8 +240,8 @@ def make_job(state):
     def make(status, **fields) -> VideoJob:
         job = VideoJob(
             **{
-                "format_id": "what_it_means",
-                "style_id": "bold_yellow",
+                "format_id": "the_trick",
+                "style_id": "ink",
                 "topic": Topic(title="Copying lists"),
                 "script": Script(
                     hook=SCRIPT["hook"],

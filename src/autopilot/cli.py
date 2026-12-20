@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import sys
 import tempfile
 from collections.abc import Callable
@@ -15,11 +14,11 @@ from autopilot.analytics import run_analytics
 from autopilot.errors import AutopilotError, ConfigError
 from autopilot.llm.base import build_client
 from autopilot.models import JobStatus
-from autopilot.news import Scout, card_text, collect
 from autopilot.pipeline import STAGES, Pipeline
 from autopilot.render import MUSIC_TYPES
 from autopilot.review_bot import ReviewBot
 from autopilot.state import State
+from autopilot.stories import Scout, card_text, collect
 from autopilot.telegram import Telegram
 from autopilot.uploader import upload_due
 from autopilot.utils.ffmpeg import find_ffmpeg
@@ -66,15 +65,24 @@ def cmd_check(args: argparse.Namespace) -> int:
     def check_settings() -> str:
         nonlocal settings
         settings = cfg.load_settings()
+        if channel:
+            cfg.require_takes(channel, settings)
         return "valid"
 
-    def check_llm(which: str) -> str:
+    def check_llms() -> str:
+        """One broken model is fine, since the next one takes over. But say so."""
         if settings is None:
             raise ConfigError("settings.yaml has to be valid first")
-        choice = getattr(settings.llm, which)
-        module = importlib.import_module(f"autopilot.llm.{choice.provider}")
-        provider = getattr(module, f"{choice.provider.capitalize()}Provider")(choice.model)
-        return provider.check()
+        working, broken = [], []
+        for provider in build_client(settings.llm).providers:
+            try:
+                provider.check()
+                working.append(provider.name)
+            except AutopilotError as exc:
+                broken.append(f"{provider.name}: {exc}")
+        if broken:
+            raise ConfigError("; ".join(broken))
+        return ", ".join(working)
 
     def check_footage(provider: str) -> str:
         from autopilot import broll
@@ -92,18 +100,19 @@ def cmd_check(args: argparse.Namespace) -> int:
     def check_fonts() -> str:
         styles = channel.visual_styles if channel else []
         folder = cfg.ROOT / "assets" / "fonts"
-        missing = {s.font for s in styles if not (folder / f"{s.font}.ttf").exists()}
+        names = {name for s in styles for name in (s.font, s.title_font)}
+        missing = {name for name in names if not (folder / f"{name}.ttf").exists()}
         if missing:
             raise ConfigError(f"missing from assets/fonts: {', '.join(sorted(missing))}")
         return "found"
 
-    def check_news() -> str:
+    def check_stories() -> str:
         if settings is None:
             raise ConfigError("settings.yaml has to be valid first")
-        if not settings.news.enabled:
+        if not settings.stories.enabled:
             return "off"
-        found = {item.source for item in collect(settings.news)}
-        if quiet := [s.name for s in settings.news.sources if s.name not in found]:
+        found = {item.source for item in collect(settings.stories)}
+        if quiet := [s.name for s in settings.stories.sources if s.name not in found]:
             raise ConfigError(f"nothing recent from {', '.join(quiet)}")
         return f"{len(found)} sources working"
 
@@ -126,10 +135,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         ("settings.yaml", check_settings),
         ("FFmpeg", find_ffmpeg),
         ("Fonts", check_fonts),
-        ("News", check_news),
+        ("Stories", check_stories),
         ("Music", check_music),
-        ("LLM (primary)", lambda: check_llm("primary")),
-        ("LLM (fallback)", lambda: check_llm("fallback")),
+        ("Writing models", check_llms),
         ("Coverr", lambda: check_footage("coverr")),
         ("Pixabay", lambda: check_footage("pixabay")),
         ("Cloudflare", illustrate.check),
@@ -178,7 +186,7 @@ def cmd_produce(args: argparse.Namespace) -> int:
             print(f"          {job.video_path}")
     if not jobs:
         print("Nothing to produce.")
-    if config.settings.news.enabled and stop == "review" and not pipeline.state.bot.paused:
+    if config.settings.stories.enabled and stop == "review" and not pipeline.state.bot.paused:
         _scout(pipeline)
     return 1 if any(job.error for job in jobs) else 0
 
@@ -195,12 +203,13 @@ def _scout(pipeline: Pipeline) -> None:
             pipeline.bot.send_message(f"⚠️ Couldn't look for stories: {redact(str(exc))[:300]}")
 
 
-def cmd_news(args: argparse.Namespace) -> int:
-    if args.headlines:
-        items = collect(cfg.load_settings().news)
+def cmd_stories(args: argparse.Namespace) -> int:
+    if args.list:
+        items = collect(cfg.load_settings().stories)
         for item in items:
-            print(f"{item.published:%d %b %H:%M}  {item.source:<18} {item.title}")
-        print(f"\n{len(items)} headlines")
+            when = f"{item.published:%d %b %H:%M}" if item.published else ""
+            print(f"{item.source:<18} {when:<13} {item.title}")
+        print(f"\n{len(items)} possible stories")
         return 0
     config = cfg.load_config()
     bot = None if args.dry_run else Telegram.from_env()
@@ -297,8 +306,8 @@ def build_parser() -> argparse.ArgumentParser:
     produce = add("produce", cmd_produce, "make videos and send them for review")
     produce.add_argument("--stop-after", choices=STAGES, help="stop once this stage is done")
     produce.add_argument("--count", type=int, help="make exactly this many")
-    news = add("news", cmd_news, "look for news stories and send them to you")
-    news.add_argument("--headlines", action="store_true", help="only list what the feeds have")
+    stories = add("stories", cmd_stories, "look for true stories and send them to you")
+    stories.add_argument("--list", action="store_true", help="only list what the sources have")
     add("new-key", cmd_new_key, "make an encryption key for AUTOPILOT_KEY")
     add("unseal", cmd_unseal, "CI only: decrypt the saved state")
     add("seal", cmd_seal, "CI only: encrypt the state and the videos")

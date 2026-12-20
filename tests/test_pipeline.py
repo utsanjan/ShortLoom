@@ -1,17 +1,19 @@
+import re
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from autopilot import pipeline as module
+from autopilot.broll import Shot
 from autopilot.cli import build_parser
 from autopilot.errors import ProviderError
 from autopilot.llm.base import LLMClient
-from autopilot.models import JobStatus, Word, YouTubeInfo, now_utc
+from autopilot.models import Graphic, JobStatus, Word, YouTubeInfo, now_utc
 from autopilot.pipeline import Pipeline
 from autopilot.state import State
 from autopilot.voice.base import VoiceTrack
-from conftest import METADATA, SCRIPT, FakeProvider
+from conftest import METADATA, NARRATION, FakeProvider, narration
 
 
 class FakeVoice:
@@ -40,11 +42,11 @@ def make_pipeline(config, state, llm, bot, monkeypatch):
 
     def fake_clips(job, durations, *args):
         (config.output_dir / job.id).mkdir(parents=True, exist_ok=True)
-        return [Path("clip.mp4")] * len(durations)
+        return [Shot(Path("clip.mp4"), "clip")] * len(durations)
 
     monkeypatch.setattr(module, "transcribe", hear)
     monkeypatch.setattr(module, "render", fake_render)
-    monkeypatch.setattr(module, "gather_clips", fake_clips)
+    monkeypatch.setattr(module, "gather_shots", fake_clips)
 
     def make(voice=None, client=llm, chat=bot):
         return Pipeline(config, state, client, voice or FakeVoice(), chat)
@@ -62,6 +64,31 @@ def test_produce_fills_the_queue_two_at_a_time(make_pipeline, state, bot):
         job.telegram_message_id == 99 and job.cuts[-1] == pytest.approx(40.15, abs=0.02)
         for job in jobs
     )
+
+
+def test_facts_are_stamped_on_pictures_but_not_on_graphics(make_pipeline, make_job, monkeypatch):
+    plans = []
+
+    def keep(plan, job_id=None):
+        plans.append(plan)
+        return plan.output
+
+    monkeypatch.setattr(module, "render", keep)
+    words = [Word(word="a", start=n, end=n + 0.5) for n in range(18)]
+    job = make_job(JobStatus.VOICED, words=words, cuts=[0, 3, 6, 9, 12, 15, 18])
+    for index in (0, 1, 2):
+        job.script.lines[index].label = "NO ALARM"
+    job.script.lines[2].graphic = Graphic(kind="number", value="5 GB", title="Free")
+    pipe = make_pipeline()
+    voice = pipe.config.output_dir / "voice.wav"
+    voice.parent.mkdir(parents=True, exist_ok=True)
+    voice.write_bytes(b"wav")
+    job.voice_path = str(voice.relative_to(pipe.config.root))
+    pipe.render_video(job)
+    (plan,) = plans
+    # Not on the opening, which has the hook, and not over a graphic. Scene 5 has its own label.
+    assert [(stamp.start, stamp.end) for stamp in plan.stamps] == [(3.45, 6), (15.45, 18)]
+    assert all(stamp.card.exists() for stamp in plan.stamps) and plan.effects.exists()
 
 
 def test_scheduled_videos_count_as_queued(make_pipeline, make_job):
@@ -98,19 +125,19 @@ def test_lost_files_rewind_the_job(make_pipeline, config):
 
 
 def test_regenerate_changes_the_format(make_pipeline, state, make_job):
-    job = make_job(JobStatus.REGENERATE, format_id="what_it_means", telegram_message_id=5)
+    job = make_job(JobStatus.REGENERATE, format_id="the_trick", telegram_message_id=5)
     make_pipeline().produce(count=1)
-    assert job.status == JobStatus.IN_REVIEW and job.format_id != "what_it_means"
+    assert job.status == JobStatus.IN_REVIEW and job.format_id != "the_trick"
 
 
 def test_voice_length_is_corrected(make_pipeline):
-    lines = [{**line, "text": line["text"].split(". ")[0][:60]} for line in SCRIPT["lines"]]
-    shorter = {**SCRIPT, "lines": lines, "cta": "Check yours."}
-    provider = FakeProvider(ScriptDraft=[SCRIPT, SCRIPT, shorter])  # draft, edit, resize
+    lines = [re.split("[.,]", line)[0] for line in NARRATION["lines"]]
+    shorter = narration(lines=lines, cta="Check yours.")
+    provider = FakeProvider(Narration=[NARRATION, NARRATION, shorter])  # draft, edit, resize
     pipeline = make_pipeline(FakeVoice(80, 40), LLMClient([provider]))
     job = pipeline.produce("voice", 1)[0]
     assert job.status == JobStatus.VOICED and job.script.cta == "Check yours."
-    assert "Shorten this existing script" in provider.prompts[-1]
+    assert "Shorten this existing script" in provider.prompts[-2]  # then its pictures
 
 
 def test_voice_length_gives_up_after_two_rewrites(make_pipeline, monkeypatch):

@@ -1,7 +1,9 @@
-"""Build the .ass subtitle file: short chunks with the spoken word highlighted."""
+"""Build the .ass subtitle file: short chunks on a strip of color, lit up word by word."""
 
 from __future__ import annotations
 
+import random
+import re
 import struct
 from collections.abc import Callable
 from functools import lru_cache
@@ -10,23 +12,23 @@ from pathlib import Path
 from PIL import ImageFont
 
 from autopilot.config import VideoSettings, VisualStyle
-from autopilot.models import Scene, Word
+from autopilot.models import Word
 
 Measure = Callable[[str], float]
 
-FONT_SIZE = 92
-LABEL_SIZE = 120
-MAX_WORDS = 4
+FONT_SIZE = 50
+MAX_WORDS = 5
 MIN_WORDS = 2
 LONG_PAUSE = 0.45
 HOLD = 0.35  # how long a chunk stays up when nothing follows it
-CAPTION_Y = 0.60
-LABEL_Y = 0.20
-CREDIT_SIZE = 40
-CREDIT_Y = 0.12
-ACTIVE_SCALE = 112
-POP_FROM, POP_MS = 78, 90  # each new caption grows from this size, in percent
-SIDE_MARGIN = 70
+CAPTION_Y = 0.195  # near the top, so the picture stays clear
+CREDIT_SIZE = 28
+CREDIT_Y = 0.147
+SIDE_MARGIN = 130
+PAD_X, PAD_Y = 26, 15  # paper around the words
+CREDIT_PAD = 14
+ROUGH = 2.5  # pixels the edge of the paper is uneven
+WAITING = "&H9C&"  # transparency of the words that are yet to be spoken
 
 
 def ass_color(hex_color: str) -> str:
@@ -61,7 +63,7 @@ def ass_size_ratio(path: Path) -> float:
     """How much larger an ASS font size must be to match the same size in Pillow.
 
     libass scales a font so its Windows ascent + descent equals the font size. Pillow scales the
-    em square. The gap is large for some fonts: 1.56 for Montserrat.
+    em square. The gap is large for some fonts: 1.76 for Poppins.
     """
     data = path.read_bytes()
     count = struct.unpack_from(">H", data, 4)[0]
@@ -72,97 +74,103 @@ def ass_size_ratio(path: Path) -> float:
     return (ascent + descent) / units_per_em
 
 
-def chunk_words(words: list[Word], measure: Measure, max_width: float) -> list[list[Word]]:
-    """Group words into captions of 2 to 4 words that fit on one line.
+# A number that belongs with the next word, as in "15 GB" or "30 Jun". Years don't.
+COUNTED = re.compile(r"(?!(?:19|20)\d\d$)[₹$€]?\d(?:[\d.,]*\d)?")
+
+
+def chunk_words(
+    words: list[Word], measure: Measure, max_width: float, most: int = MAX_WORDS
+) -> list[list[Word]]:
+    """Group words into captions of 2 to 5 words that fit on one line.
 
     A chunk can hold a single word when a sentence ends, a pause follows or the word is long.
     """
     chunks: list[list[Word]] = []
     current: list[Word] = []
+
+    def close_early() -> None:
+        """Close a full chunk, but move a number at its end down to join its unit."""
+        nonlocal current
+        split = len(current)
+        if split > 1 and COUNTED.fullmatch(current[-1].word):
+            split -= 1
+        chunks.append(current[:split])
+        current = current[split:]
+
     for index, word in enumerate(words):
         if current and measure(" ".join(w.word for w in [*current, word])) > max_width:
-            chunks.append(current)
-            current = []
+            close_early()
         current.append(word)
         following = words[index + 1] if index + 1 < len(words) else None
         ends_sentence = word.word.rstrip("\"'”’)").endswith((".", "!", "?"))
         ends_clause = word.word.endswith((",", ";", ":", "—")) and len(current) >= MIN_WORDS
         pause = following is not None and following.start - word.end > LONG_PAUSE
-        if len(current) == MAX_WORDS or ends_sentence or ends_clause or pause:
+        pause = pause and not COUNTED.fullmatch(word.word)  # timings are loose around numbers
+        if ends_sentence or ends_clause or pause:
             chunks.append(current)
             current = []
+        elif len(current) == most:
+            close_early()
     if current:
         chunks.append(current)
     return chunks
 
 
-def caption_events(
-    chunks: list[list[Word]],
-    total: float,
-    highlight: str,
-    measure: Measure,
-    max_width: float,
-    ass_size: float = FONT_SIZE,
-    primary: str = "&H00FFFFFF",
-) -> list[tuple[float, float, str]]:
-    """One event per spoken word: the whole chunk, with that word highlighted."""
+def word_events(chunk: list[Word], chunk_ends: float) -> list[tuple[float, float, str]]:
+    """One event per spoken word: the whole chunk, with the words so far in full black."""
     events = []
-    for number, chunk in enumerate(chunks):
-        next_start = chunks[number + 1][0].start if number + 1 < len(chunks) else total
-        chunk_end = min(max(chunk[-1].end + HOLD, chunk[-1].start + 0.1), next_start)
-        width = measure(" ".join(w.word for w in chunk))
-        shrink = f"{{\\fs{int(ass_size * max_width / width)}}}" if width > max_width else ""
-        for index, word in enumerate(chunk):
-            end = chunk[index + 1].start if index + 1 < len(chunk) else chunk_end
-            if end <= word.start:
-                continue
-            parts = []
-            for position, other in enumerate(chunk):
-                text = ass_text(other.word)
-                if index == 0:
-                    color, size = (highlight, ACTIVE_SCALE) if position == 0 else (primary, 100)
-                    small = round(size * POP_FROM / 100)
-                    text = (
-                        f"{{\\c{color}&\\fscx{small}\\fscy{small}"
-                        f"\\t(0,{POP_MS},\\fscx{size}\\fscy{size})}}{text}"
-                    )
-                elif position == index:
-                    text = (
-                        f"{{\\c{highlight}&\\fscx{ACTIVE_SCALE}\\fscy{ACTIVE_SCALE}}}"
-                        f"{text}{{\\r}}{shrink}"
-                    )
-                parts.append(text)
-            events.append((word.start, end, shrink + " ".join(parts)))
+    for index, word in enumerate(chunk):
+        end = chunk[index + 1].start if index + 1 < len(chunk) else chunk_ends
+        if end <= word.start:
+            continue
+        said = " ".join(ass_text(w.word) for w in chunk[: index + 1])
+        rest = "".join(f" {ass_text(w.word)}" for w in chunk[index + 1 :])
+        events.append((word.start, end, said + (f"{{\\1a{WAITING}}}{rest}" if rest else "")))
     return events
+
+
+def chunk_end(chunks: list[list[Word]], number: int, total: float) -> float:
+    chunk = chunks[number]
+    following = chunks[number + 1][0].start if number + 1 < len(chunks) else total
+    return min(max(chunk[-1].end + HOLD, chunk[-1].start + 0.1), following)
+
+
+def paper(width: float, height: float, seed: int) -> str:
+    """An ASS drawing of a strip with slightly uneven edges."""
+    rng = random.Random(seed)
+
+    def uneven() -> float:
+        return rng.uniform(0, ROUGH)
+
+    steps = [width * i / 8 for i in range(9)]
+    top = [(x, uneven()) for x in steps]
+    bottom = [(x, height - uneven()) for x in reversed(steps)]
+    (x, y), *others = top + bottom
+    lines = " ".join(f"l {x:.1f} {y:.1f}" for x, y in others)
+    return f"m {x:.1f} {y:.1f} {lines}"
 
 
 def build_ass(
     words: list[Word],
-    scenes: list[Scene],
-    cuts: list[float],
+    total: float,
     style: VisualStyle,
     font_path: Path,
     video: VideoSettings,
-    label_from: float = 0.0,
     credit: str = "",
+    credit_from: float = 0.0,
 ) -> str:
-    """`cuts` are the scene boundaries; labels and the credit are held back until `label_from`."""
-    caption_font = _font(font_path, FONT_SIZE)
-    # Leave room for the highlighted word, which is drawn slightly larger.
-    max_width = (video.width - 2 * SIDE_MARGIN) / (ACTIVE_SCALE / 100)
-    family = font_family(font_path)
-    bold = -1 if caption_font.getname()[1] == "Bold" else 0
-    ratio = ass_size_ratio(font_path)
-    primary, highlight = ass_color(style.caption_color), ass_color(style.highlight_color)
-    outline = "&H00000000"
+    font = _font(font_path, FONT_SIZE)
+    measure = font.getlength
+    max_width = video.width - 2 * SIDE_MARGIN
+    family, ratio = font_family(font_path), ass_size_ratio(font_path)
+    bold = -1 if font.getname()[1] == "Bold" else 0
 
-    def style_line(name: str, size: int, color: str, outline_width: int = 7) -> str:
+    def style_line(name: str, size: int, color: str) -> str:
         return (
-            f"Style: {name},{family},{round(size * ratio)},{color},{color},{outline},&H80000000,"
-            f"{bold},0,0,0,100,100,0,0,1,{outline_width},3,5,{SIDE_MARGIN},{SIDE_MARGIN},0,1"
+            f"Style: {name},{family},{round(size * ratio)},{color},{color},&H00000000,&H00000000,"
+            f"{bold},0,0,0,100,100,0,0,1,0,0,5,0,0,0,1"
         )
 
-    center = video.width // 2
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -170,39 +178,47 @@ def build_ass(
         f"PlayResY: {video.height}",
         "WrapStyle: 2",
         "ScaledBorderAndShadow: yes",
+        "YCbCr Matrix: TV.709",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        style_line("Caption", FONT_SIZE, primary),
-        style_line("Label", LABEL_SIZE, highlight),
-        style_line("Credit", CREDIT_SIZE, "&H00FFFFFF", outline_width=3),
+        style_line("Caption", FONT_SIZE, "&H00000000"),
+        style_line("Credit", CREDIT_SIZE, "&H70FFFFFF"),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    measure = caption_font.getlength
+
+    def add(layer: int, start: float, end: float, name: str, text: str) -> None:
+        span = f"{ass_time(start)},{ass_time(end)}"
+        lines.append(f"Dialogue: {layer},{span},{name},,0,0,0,,{text}")
+
+    middle, y = video.width / 2, round(video.height * CAPTION_Y)
+
+    def strip(width: float, height: float, y: float, color: str, seed: int = 0) -> str:
+        """A piece of paper to put behind a line of text."""
+        corner = f"\\an7\\pos({middle - width / 2:.1f},{y - height / 2:.1f})"
+        return f"{{{corner}\\1c{ass_color(color)}&\\p1}}{paper(width, height, seed)}"
+
+    ascent = -font.getbbox("H", anchor="ls")[1]
+    height = ascent + 2 * PAD_Y + 12  # room for letters that hang below the line
     chunks = chunk_words(words, measure, max_width)
-    for start, end, text in caption_events(
-        chunks, cuts[-1], highlight, measure, max_width, FONT_SIZE * ratio, primary
-    ):
-        position = f"{{\\pos({center},{round(video.height * CAPTION_Y)})}}"
-        lines.append(
-            f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Caption,,0,0,0,,{position}{text}"
-        )
-    if credit and label_from < cuts[-1]:
-        text = f"{{\\pos({center},{round(video.height * CREDIT_Y)})}}{ass_text(credit)}"
-        span = f"{ass_time(label_from)},{ass_time(cuts[-1])}"
-        lines.append(f"Dialogue: 1,{span},Credit,,0,0,0,,{text}")
-    label_font = _font(font_path, LABEL_SIZE)
-    for scene, start, end in zip(scenes, cuts, cuts[1:], strict=False):
-        start = max(start, label_from)
-        if not scene.label or scene.graphic or start >= end:  # a graphic has its own title
-            continue
-        text = ass_text(scene.label)
-        size = int(min(LABEL_SIZE, LABEL_SIZE * max_width / label_font.getlength(text)))
-        position = f"\\pos({center},{round(video.height * LABEL_Y)})"
-        tags = f"{{{position}\\fs{round(size * ratio)}\\fad(120,0)}}"
-        lines.append(f"Dialogue: 1,{ass_time(start)},{ass_time(end)},Label,,0,0,0,,{tags}{text}")
+    for number, chunk in enumerate(chunks):
+        ends, shrink = chunk_end(chunks, number, total), ""
+        width = measure(" ".join(w.word for w in chunk))
+        if width > max_width:  # a single very long word
+            shrink = f"\\fs{int(FONT_SIZE * ratio * max_width / width)}"
+            width = max_width
+        box = strip(width + 2 * PAD_X, height, y, style.accent_color, number)
+        add(0, chunk[0].start, ends, "Caption", box)
+        for start, end, text in word_events(chunk, ends):
+            add(1, start, end, "Caption", f"{{\\pos({middle:.0f},{y}){shrink}}}{text}")
+    if credit and credit_from < total:
+        y = round(video.height * CREDIT_Y)
+        width = _font(font_path, CREDIT_SIZE).getlength(credit) + 2 * CREDIT_PAD
+        # Black, so it only shows over a bright picture.
+        add(0, credit_from, total, "Caption", strip(width, 1.5 * CREDIT_SIZE, y, "#000000"))
+        add(1, credit_from, total, "Credit", f"{{\\pos({middle:.0f},{y})}}{ass_text(credit)}")
     return "\n".join(lines) + "\n"

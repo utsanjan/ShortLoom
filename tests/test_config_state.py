@@ -20,7 +20,7 @@ def write_channel(root, data):
 def test_shipped_template_lists_every_placeholder():
     with pytest.raises(ConfigError) as error:
         cfg._load_yaml(cfg.ROOT / "config" / "channel.example.yaml", cfg.ChannelConfig)
-    for name in ("channel.name", "persona.tone", "persona.opinions[0]"):
+    for name in ("channel.name", "persona.tone"):
         assert name in str(error.value)
 
 
@@ -35,8 +35,7 @@ def test_valid_channel_loads(tmp_path, channel_data):
         (lambda d: d["channel"].pop("niche"), "channel.niche"),
         (lambda d: d["schedule"].update(timezone="Mars/Base"), "unknown timezone"),
         (lambda d: d["schedule"].update(publish_slots=["7pm"]), "24-hour"),
-        (lambda d: d["persona"].update(opinions=[]), "persona.opinions"),
-        (lambda d: d["visual_styles"][0].update(caption_color="yellow"), "caption_color"),
+        (lambda d: d["visual_styles"][0].update(accent_color="yellow"), "accent_color"),
         (lambda d: d["channel"].update(nich="typo"), "channel.nich"),
     ],
 )
@@ -45,6 +44,15 @@ def test_bad_values_are_named(tmp_path, channel_data, change, expected):
     write_channel(tmp_path, channel_data)
     with pytest.raises(ConfigError, match=expected):
         cfg.load_channel(tmp_path)
+
+
+def test_opinions_are_only_needed_without_stories(config):
+    config.channel.persona.opinions = []
+    config.settings.stories.enabled = True
+    cfg.require_takes(config.channel, config.settings)
+    config.settings.stories.enabled = False
+    with pytest.raises(ConfigError, match="persona.opinions"):
+        cfg.require_takes(config.channel, config.settings)
 
 
 def test_bad_yaml_and_missing_file(tmp_path):

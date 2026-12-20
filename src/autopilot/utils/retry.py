@@ -48,7 +48,8 @@ def with_retry(
             logger.warning(f"{what} failed (attempt %d/%d): %s", attempt, attempts, exc)
             if attempt == attempts:
                 raise ProviderError(redact(f"{what} failed: {exc}")) from exc
-            delay = exc.wait if exc.wait is not None else base_delay * 2 ** (attempt - 1)
+            # A server's own estimate can be too short, so the waits still grow.
+            delay = max(exc.wait or 0, base_delay * 2 ** (attempt - 1))
             sleep(min(delay, MAX_WAIT) + random.uniform(0, 0.5))
     raise AssertionError("unreachable")
 
@@ -79,7 +80,7 @@ def request(
             raise RetryableError(type(exc).__name__) from exc  # the full text has the URL
         if response.status_code in RETRY_STATUSES:
             raise RetryableError(
-                f"HTTP {response.status_code}: {response.text[:200]}", _retry_after(response)
+                f"HTTP {response.status_code}: {response.text[:600]}", _retry_after(response)
             )
         if not response.ok:
             detail = redact(response.text[:300])

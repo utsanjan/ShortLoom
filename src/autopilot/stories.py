@@ -1,28 +1,31 @@
-"""Find news stories, trace each to its original source, and ask me for a take."""
+"""Find true stories, get the facts from a source I can check, and ask me for a take."""
 
 from __future__ import annotations
 
 import calendar
 import html
 import logging
+import random
 import re
+from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import feedparser
 from pydantic import BaseModel, Field
 
-from autopilot.config import Config, NewsSettings, NewsSource
+from autopilot.config import Config, StorySettings, StorySource
 from autopilot.errors import AutopilotError, LLMError
 from autopilot.facts import unsupported_numbers
 from autopilot.llm.base import JSONGenerator, bullets, load_prompt
-from autopilot.models import NewsItem, NewsStory, StoryStatus, now_utc
+from autopilot.models import Story, StoryItem, StoryStatus, now_utc
 from autopilot.state import State
 from autopilot.telegram import Buttons, Telegram
 from autopilot.topics import rejection_reason
 from autopilot.utils.retry import request
 from autopilot.utils.similarity import max_similarity
-from autopilot.web import HEADERS, Page, domain, on_domain, read_page
+from autopilot.web import HEADERS, WIKIPEDIA, Page, domain, on_domain, read_page, wikipedia
 
 log = logging.getLogger(__name__)
 
@@ -31,11 +34,16 @@ HN_STORIES = 40
 PER_SOURCE = 25
 MAX_HEADLINES = 80
 SUMMARY_WORDS = 35
+# Wikipedia soon asks for a pause, so each run reads a few categories and a sample of articles.
+WIKI_CATEGORIES = 3
+WIKI_ARTICLES = 40
+WIKI_AT_ONCE = 20  # the most introductions in one answer
+WIKI_WORDS = 55
+WIKI_MIN_LENGTH = 6000  # shorter articles don't hold a whole story
 SOURCE_WORDS = 1200  # how much of the original the script writer sees
 EXCERPT_WORDS = 600
 MIN_SOURCE_WORDS = 80  # less than this is a login wall or an error page
 MAX_LINKS = 14
-REMEMBER = timedelta(days=14)
 SAME_EVENT = 0.6
 NOT_SOURCES = frozenset(
     "x.com twitter.com facebook.com instagram.com linkedin.com reddit.com youtube.com youtu.be "
@@ -52,14 +60,14 @@ def _clean(text: str, limit: int) -> str:
     return " ".join(words[:limit]) + ("…" if len(words) > limit else "")
 
 
-def parse_feed(source: NewsSource, body: bytes) -> list[NewsItem]:
+def parse_feed(source: StorySource, body: bytes) -> list[StoryItem]:
     items = []
     for entry in feedparser.parse(body).entries:
         when = entry.get("published_parsed") or entry.get("updated_parsed")
         if not (when and entry.get("title") and entry.get("link", "").startswith("http")):
             continue
         items.append(
-            NewsItem(
+            StoryItem(
                 source=source.name,
                 title=_clean(entry.title, 40),
                 url=entry.link,
@@ -70,7 +78,7 @@ def parse_feed(source: NewsSource, body: bytes) -> list[NewsItem]:
     return items
 
 
-def _hacker_news(source: NewsSource) -> list[NewsItem]:
+def _hacker_news(source: StorySource) -> list[StoryItem]:
     def get(path: str):
         return request("GET", f"{HN_API}/{path}.json", what=source.name, attempts=2).json()
 
@@ -78,7 +86,7 @@ def _hacker_news(source: NewsSource) -> list[NewsItem]:
     with ThreadPoolExecutor(8) as pool:
         posts = list(pool.map(lambda post_id: get(f"item/{post_id}"), ids))
     return [
-        NewsItem(
+        StoryItem(
             source=source.name,
             title=_clean(post["title"], 40),
             url=post["url"],
@@ -89,30 +97,80 @@ def _hacker_news(source: NewsSource) -> list[NewsItem]:
     ]
 
 
-def _fetch(source: NewsSource) -> list[NewsItem]:
+def _wikipedia(source: StorySource, seen: Set[str]) -> list[StoryItem]:
+    """Random articles I haven't been offered yet, each with its introduction."""
+    titles: set[str] = set()
+    for category in random.sample(source.categories, min(WIKI_CATEGORIES, len(source.categories))):
+        found = wikipedia(
+            list="categorymembers", cmtitle=f"Category:{category}", cmtype="page", cmlimit=500
+        )
+        titles |= {page["title"] for page in found.get("categorymembers", [])}
+    fresh = sorted(
+        title
+        for title in titles
+        if _article_url(title) not in seen and not title.startswith(("List of", "Category:"))
+    )
+    chosen = random.sample(fresh, min(WIKI_ARTICLES, len(fresh)))
+    items = []
+    for start in range(0, len(chosen), WIKI_AT_ONCE):
+        found = wikipedia(
+            titles="|".join(chosen[start : start + WIKI_AT_ONCE]),
+            prop="extracts|info", exintro=1, explaintext=1, exlimit=WIKI_AT_ONCE,
+        )  # fmt: skip
+        for page in found.get("pages", []):
+            if page.get("length", 0) < WIKI_MIN_LENGTH or not page.get("extract"):
+                continue
+            items.append(
+                StoryItem(
+                    source=source.name,
+                    title=page["title"],
+                    url=_article_url(page["title"]),
+                    summary=_clean(page["extract"], WIKI_WORDS),
+                )
+            )
+    return items
+
+
+def _article_url(title: str) -> str:
+    return f"https://en.{WIKIPEDIA}/wiki/{quote(title.replace(' ', '_'), safe='(),:')}"
+
+
+def _fetch(source: StorySource, seen: Set[str] = frozenset()) -> list[StoryItem]:
     try:
+        if source.type == "wikipedia":
+            return _wikipedia(source, seen)
         if source.type == "hackernews":
             return _hacker_news(source)
         response = request("GET", source.url, what=source.name, attempts=2, headers=HEADERS)
         return parse_feed(source, response.content)
     except (AutopilotError, ValueError, KeyError, TypeError) as exc:
-        log.warning("Skipping news source %s: %s", source.name, exc)
+        log.warning("Skipping story source %s: %s", source.name, exc)
         return []
 
 
-def collect(settings: NewsSettings, now: datetime | None = None) -> list[NewsItem]:
-    """Recent headlines, newest first. One broken source doesn't stop the others."""
-    cutoff = (now or now_utc()) - timedelta(hours=settings.max_age_hours)
+def collect(settings: StorySettings, seen: Set[str] = frozenset()) -> list[StoryItem]:
+    """Articles, then recent headlines, without the `seen` links.
+
+    One broken source doesn't stop the others.
+    """
+    cutoff = now_utc() - timedelta(hours=settings.max_age_hours)
     with ThreadPoolExecutor(6) as pool:
-        batches = list(pool.map(_fetch, settings.sources))
+        batches = list(pool.map(lambda source: _fetch(source, seen), settings.sources))
     if settings.sources and not any(batches):
-        raise AutopilotError("None of the news sources could be read")
-    items: dict[str, NewsItem] = {}
+        raise AutopilotError("None of the story sources could be read")
+    articles: dict[str, StoryItem] = {}
+    headlines: dict[str, StoryItem] = {}
     for batch in batches:
-        recent = sorted((i for i in batch if i.published >= cutoff), key=lambda i: i.published)
-        for item in recent[-PER_SOURCE:]:
-            items.setdefault(item.url, item)
-    return sorted(items.values(), key=lambda i: i.published, reverse=True)[:MAX_HEADLINES]
+        articles |= {item.url: item for item in batch if not item.published}
+        recent = [item for item in batch if item.published and item.published >= cutoff]
+        for item in sorted(recent, key=_newest_first)[:PER_SOURCE]:
+            headlines.setdefault(item.url, item)
+    found = [*articles.values(), *sorted(headlines.values(), key=_newest_first)]
+    return [item for item in found if item.url not in seen][:MAX_HEADLINES]
+
+
+def _newest_first(item: StoryItem) -> float:
+    return -item.published.timestamp() if item.published else 0
 
 
 # Answers expected from the LLM
@@ -121,7 +179,7 @@ def collect(settings: NewsSettings, now: datetime | None = None) -> list[NewsIte
 class StoryPick(BaseModel):
     ids: list[int] = Field(min_length=1)
     headline: str = Field(min_length=8, max_length=140)
-    relevance: int = Field(ge=0, le=10)
+    interest: int = Field(ge=0, le=10)
     why: str
 
 
@@ -152,24 +210,25 @@ class AnglesList(BaseModel):
 # Telegram cards
 
 
-def card_text(story: NewsStory) -> str:
+def card_text(story: Story) -> str:
     seen = ", ".join(dict.fromkeys(item.source for item in story.items))
-    lines = [f"📰 {story.headline}"]
+    lines = [f"🕵️ {story.headline}"]
     if story.status == StoryStatus.WAITING:
-        lines += ["", story.summary, "", f"Why it matters: {story.why}", ""]
+        lines += ["", story.summary, "", f"Why people would stop: {story.why}", ""]
         lines += [f"{number}. {take}" for number, take in enumerate(story.takes, 1)]
         lines += ["", f"Source ({story.publisher}): {story.source_url}"]
-        lines += [f"Seen on {seen}: {story.items[0].url}", ""]
-        lines.append("Tap the take you agree with, or reply to this message with your own.")
+        if story.items[0].url != story.source_url:
+            lines.append(f"Seen on {seen}: {story.items[0].url}")
+        lines += ["", "Tap the take you agree with, or reply to this message with your own."]
     else:
-        lines += ["", f"Why it matters: {story.why}", "", f"Seen on {seen}:"]
+        lines += ["", f"Why people would stop: {story.why}", "", f"Seen on {seen}:"]
         lines += [item.url for item in story.items[:3]]
         lines += ["", "I couldn't get enough from an original source."]
         lines.append("Reply to this message with a link to one, or choose below.")
     return "\n".join(lines)
 
 
-def card_buttons(story: NewsStory, avoid: list[str]) -> Buttons:
+def card_buttons(story: Story, avoid: list[str]) -> Buttons:
     skip = ("⏭ Skip", f"skipstory:{story.id}")
     if story.status == StoryStatus.WAITING:
         takes = [
@@ -182,19 +241,19 @@ def card_buttons(story: NewsStory, avoid: list[str]) -> Buttons:
     return [[skip]]
 
 
-def article_to_use(story: NewsStory, avoid: list[str]) -> NewsItem | None:
+def article_to_use(story: Story, avoid: list[str]) -> StoryItem | None:
     return next((item for item in story.items if not on_domain(item.url, avoid)), None)
 
 
 class Scout:
     def __init__(self, config: Config, state: State, llm: JSONGenerator, bot: Telegram | None):
         self.config = config
-        self.settings = config.settings.news
+        self.settings = config.settings.stories
         self.state = state
         self.llm = llm
         self.bot = bot
 
-    def run(self, queue_full: bool = False) -> list[NewsStory]:
+    def run(self, queue_full: bool = False) -> list[Story]:
         """Send me cards until enough stories are waiting. Returns the stories sent."""
         self._expire()
         resolving = self.state.stories_with(StoryStatus.RESOLVING)
@@ -219,7 +278,7 @@ class Scout:
         return stories
 
     def _expire(self) -> None:
-        cutoff = now_utc() - timedelta(hours=self.settings.max_age_hours)
+        cutoff = now_utc() - timedelta(days=self.settings.keep_days)
         for story in self.state.stories_with(StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE):
             if story.created_at < cutoff:
                 story.status = StoryStatus.EXPIRED
@@ -227,7 +286,7 @@ class Scout:
                 if self.bot and story.message_id:
                     self.bot.set_buttons(story.message_id, None)
 
-    def _send(self, story: NewsStory) -> None:
+    def _send(self, story: Story) -> None:
         if self.bot:
             buttons = card_buttons(story, self.settings.avoid_domains)
             story.message_id = self.bot.send_message(card_text(story), buttons)
@@ -235,31 +294,29 @@ class Scout:
             self.state.stories.append(story)
         self.state.save_stories()
 
-    # Step 1: which stories matter to the audience
+    # Step 1: which stories a stranger would stop for
 
-    def _find(self, wanted: int) -> list[NewsStory]:
-        items = collect(self.settings)
-        log.info("Collected %d recent headlines", len(items))
-        if not items:
-            return []
-        past = [s for s in self.state.stories if now_utc() - s.created_at < REMEMBER]
-        covered = [story.headline for story in past]
-        seen_urls = {item.url for story in past for item in story.items}
-        items = [item for item in items if item.url not in seen_urls]
+    def _find(self, wanted: int) -> list[Story]:
+        covered = [story.headline for story in self.state.stories]
+        seen = {item.url for story in self.state.stories for item in story.items}
+        items = collect(self.settings, seen)
+        log.info("Collected %d possible stories", len(items))
         if not items:
             return []
         channel = self.config.channel.channel
         now = now_utc()
 
-        def line(number: int, item: NewsItem) -> str:
-            hours = (now - item.published).total_seconds() / 3600
+        def line(number: int, item: StoryItem) -> str:
+            about = item.source
+            if item.published:
+                about += f", {(now - item.published).total_seconds() / 3600:.0f}h ago"
             detail = f" — {item.summary}" if item.summary else ""
-            return f"[{number}] ({item.source}, {hours:.0f}h ago) {item.title}{detail}"
+            return f"[{number}] ({about}) {item.title}{detail}"
 
         def check(answer: StoryPicks) -> list[str]:
             valid = range(1, len(items) + 1)
             wrong = [i for pick in answer.stories for i in pick.ids if i not in valid]
-            return [f"there are no headlines numbered {wrong}"] if wrong else []
+            return [f"there are no entries numbered {wrong}"] if wrong else []
 
         answer = self.llm.generate_json(
             load_prompt(
@@ -271,30 +328,30 @@ class Scout:
                 count=wanted + 2,
                 banned=bullets(self.config.channel.persona.banned_topics),
                 covered=bullets((covered + self.state.used_topics)[-40:]),
-                headlines="\n".join(line(n, item) for n, item in enumerate(items, 1)),
+                entries="\n".join(line(n, item) for n, item in enumerate(items, 1)),
             ),
             StoryPicks,
             check=check,
         )
-        stories: list[NewsStory] = []
-        for pick in sorted(answer.stories, key=lambda p: -p.relevance):
+        stories: list[Story] = []
+        for pick in sorted(answer.stories, key=lambda p: -p.interest):
             titles = covered + [story.headline for story in stories]
             if (
-                pick.relevance < self.settings.min_relevance
+                pick.interest < self.settings.min_interest
                 or rejection_reason(pick.headline, pick.why, self.config, self.state)
                 or max_similarity(pick.headline, titles) > SAME_EVENT
             ):
                 continue
             related = [items[i - 1] for i in dict.fromkeys(pick.ids)]
-            stories.append(NewsStory(headline=pick.headline, why=pick.why, items=related))
+            stories.append(Story(headline=pick.headline, why=pick.why, items=related))
         stories = stories[:wanted]
         if stories:
             self._trace(stories)
         return stories
 
-    # Step 2: where the story came from
+    # Step 2: where the facts come from
 
-    def _links(self, story: NewsStory) -> list[tuple[str, str]]:
+    def _links(self, story: Story) -> list[tuple[str, str]]:
         """Candidate original sources: what the articles link to."""
         outlets = {domain(source.url) for source in self.settings.sources if source.url}
         outlets |= set(self.settings.avoid_domains) | NOT_SOURCES
@@ -314,7 +371,13 @@ class Scout:
                     links.setdefault(url, label)
         return [(label, url) for url, label in list(links.items())[:MAX_LINKS]]
 
-    def _trace(self, stories: list[NewsStory]) -> None:
+    def _trace(self, stories: list[Story]) -> None:
+        """Wikipedia articles are their own source. Headlines are traced to the original one."""
+        articles = [story for story in stories if not story.items[0].published]
+        for story in articles:
+            story.publisher = story.items[0].source
+            self._read_source(story, story.items[0].url)
+        stories = [story for story in stories if story not in articles]
         candidates = [self._links(story) for story in stories]
         if not any(candidates):
             return
@@ -341,7 +404,7 @@ class Scout:
                 story.publisher = choice.publisher.strip()[:40]
                 self._read_source(story, url)
 
-    def _read_source(self, story: NewsStory, url: str, respect_robots: bool = True) -> None:
+    def _read_source(self, story: Story, url: str, respect_robots: bool = True) -> None:
         try:
             page = read_page(url, respect_robots=respect_robots)
         except AutopilotError as exc:
@@ -357,7 +420,7 @@ class Scout:
 
     # Step 3: takes for me to choose from
 
-    def _add_angles(self, stories: list[NewsStory]) -> None:
+    def _add_angles(self, stories: list[Story]) -> None:
         if not stories:
             return
         blocks = [

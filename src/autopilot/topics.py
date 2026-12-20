@@ -61,12 +61,12 @@ def _from_inbox(config: Config, state: State, skipped: list[str]) -> Topic | Non
     return None
 
 
-def _from_news(state: State) -> Topic | None:
+def _from_stories(state: State) -> Topic | None:
     """The oldest story I've picked a take for."""
     ready = state.stories_with(StoryStatus.READY)
     if not ready:
         return None
-    return Topic(title=ready[0].headline, angle=ready[0].take, source="news", story_id=ready[0].id)
+    return Topic(title=ready[0].headline, angle=ready[0].take, source="story", story_id=ready[0].id)
 
 
 def _generate(config: Config, state: State, llm: JSONGenerator, rng: random.Random) -> Topic:
@@ -121,12 +121,12 @@ def pick_topic(
 ) -> tuple[Topic | None, list[str]]:
     """Return the topic, plus messages for me about any ideas that were skipped.
 
-    With news on, there is no topic until I pick a story: the LLM doesn't know recent events.
+    With stories on, there is no topic until I pick one: the LLM would mix up the facts.
     """
     skipped: list[str] = []
     topic = _from_inbox(config, state, skipped)
-    if topic is None and config.settings.news.enabled:
-        topic = _from_news(state)
+    if topic is None and config.settings.stories.enabled:
+        topic = _from_stories(state)
         if topic is None:
             return None, skipped
     if topic is None:

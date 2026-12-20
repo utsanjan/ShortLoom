@@ -35,7 +35,7 @@ class JobStatus(StrEnum):
 class Topic(BaseModel):
     title: str
     angle: str = ""
-    source: Literal["inbox", "generated", "analytics", "news"] = "generated"
+    source: Literal["inbox", "generated", "analytics", "story"] = "generated"
     source_idea_id: str | None = None
     story_id: str | None = None
 
@@ -71,6 +71,8 @@ class Graphic(NoNulls):
 class Scene(BaseModel):
     text: str
     broll_query: str
+    visual: str = ""  # what an illustration of this scene shows
+    motion: str = ""  # the line drawing that fits, from motion.py
     label: str | None = None  # short on-screen text, e.g. "1" or "MYTH"
     graphic: Graphic | None = None
     duration_hint: float = 0
@@ -81,6 +83,7 @@ class Script(BaseModel):
     lines: list[Scene]
     cta: str
     cluster: str = ""  # broad theme, used to group performance stats
+    doubts: list[str] = []  # what the fact check couldn't confirm
 
     @property
     def segments(self) -> list[str]:
@@ -156,14 +159,14 @@ class Idea(BaseModel):
     status: Literal["new", "used", "skipped"] = "new"
 
 
-class NewsItem(BaseModel):
-    """One headline from one source."""
+class StoryItem(BaseModel):
+    """One headline or article from one source."""
 
     source: str
     title: str
     url: str
     summary: str = ""
-    published: datetime
+    published: datetime | None = None  # None: an article that doesn't get old
 
 
 class StoryStatus(StrEnum):
@@ -176,13 +179,13 @@ class StoryStatus(StrEnum):
     EXPIRED = "EXPIRED"
 
 
-class NewsStory(BaseModel):
+class Story(BaseModel):
     id: str = Field(default_factory=short_id)
     created_at: datetime = Field(default_factory=now_utc)
     status: StoryStatus = StoryStatus.NEEDS_SOURCE
     headline: str
     why: str = ""
-    items: list[NewsItem]
+    items: list[StoryItem]
     source_url: str | None = None
     publisher: str = ""
     source_text: str = ""

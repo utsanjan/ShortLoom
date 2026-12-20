@@ -8,22 +8,22 @@ from pathlib import Path
 from typing import Literal
 
 from autopilot import topics
-from autopilot.broll import gather_clips
+from autopilot.broll import gather_shots
 from autopilot.captions import build_ass
-from autopilot.cards import text_card
+from autopilot.cards import stamp_card, title_card
 from autopilot.config import Config, VisualStyle, env
-from autopilot.effects import plan_sounds, plan_transitions, snap_times, write_sounds
+from autopilot.effects import plan_sounds, snap_times, write_sounds
 from autopilot.errors import AutopilotError
 from autopilot.llm.base import JSONGenerator
 from autopilot.metadata import write_metadata
-from autopilot.models import JobStatus, NewsStory, VideoJob, now_utc
+from autopilot.models import JobStatus, Story, VideoJob, now_utc
 from autopilot.render import (
     HOOK_SECONDS,
     MUSIC_TYPES,
     TAIL,
     THUMBNAIL_AT,
     RenderPlan,
-    clip_durations,
+    Stamp,
     frame_align,
     render,
     space_cuts,
@@ -31,8 +31,8 @@ from autopilot.render import (
 from autopilot.review_bot import record_failure, send_for_review
 from autopilot.scriptwriter import (
     choose_format_and_style,
-    news_warnings,
     resize_script,
+    story_warnings,
     write_script,
 )
 from autopilot.state import State
@@ -61,6 +61,7 @@ IN_PROGRESS = (
 )
 MAX_PER_RUN = 2
 MAX_RESIZES = 2
+STAMP_AFTER = 0.45  # seconds into a scene, once its picture is there
 OFF_SCRIPT = 0.6  # below this match, my recording doesn't follow the script
 
 
@@ -139,7 +140,7 @@ class Pipeline:
         return handled
 
     def new_job(self) -> VideoJob | None:
-        """Start a job, or return None when I still have to pick a news story."""
+        """Start a job, or return None when I still have to pick a story."""
         topic, skipped = topics.pick_topic(self.config, self.state, self.llm, self.rng)
         for message in skipped:
             log.info(message)
@@ -230,7 +231,7 @@ class Pipeline:
         job.script = write_script(job, self.config, self.state, self.llm)
         return True
 
-    def _story(self, job: VideoJob) -> NewsStory | None:
+    def _story(self, job: VideoJob) -> Story | None:
         return self.state.story(job.topic.story_id)
 
     def _voice(self, job: VideoJob) -> bool:
@@ -304,7 +305,7 @@ class Pipeline:
         story = self._story(job)
         job.metadata = write_metadata(job, self.config, self.llm, story)
         if story and job.script:
-            job.warnings = news_warnings(job.script, story)
+            job.warnings = story_warnings(job.script, story)
         return True
 
     def _review(self, job: VideoJob) -> bool:
@@ -327,39 +328,46 @@ class Pipeline:
         config, style, folder = self.config, self._style(job), self._folder(job)
         fonts = config.assets_dir / "fonts"
         font = fonts / f"{style.font}.ttf"
-        if not font.exists():
-            raise AutopilotError(f"Font not found: {font}")
+        title_font = fonts / f"{style.title_font}.ttf"
+        for path in (font, title_font):
+            if not path.exists():
+                raise AutopilotError(f"Font not found: {path}")
         video, scenes = config.settings.video, job.script.lines
-        transitions = plan_transitions(scenes, style.transition, job.id)
+        lengths = [end - start for start, end in zip(job.cuts, job.cuts[1:], strict=False)]
         snaps = [
             snap_times(job.words, start, end)
             for start, end in zip(job.cuts, job.cuts[1:], strict=False)
         ]
-        clips = gather_clips(
-            job, clip_durations(job.cuts, transitions, video.fps), style, font, config,
-            self.state, self.llm, snaps,
-        )  # fmt: skip
+        shots = gather_shots(job, lengths, style, font, config, self.state, self.llm, snaps)
+        stamps = []
+        for index, scene in enumerate(scenes):
+            start, end = job.cuts[index] + STAMP_AFTER, job.cuts[index + 1]
+            if scene.label and not scene.graphic and index and end - start > 0.6:
+                card = folder / f"stamp_{index:02}.png"
+                stamp_card(scene.label, card, style, title_font, video)
+                stamps.append(Stamp(card, start, end))
         effects = None
         if config.settings.audio.sound_effects:
-            sounds = plan_sounds(scenes, job.cuts, transitions)
+            sounds = plan_sounds(
+                [shot.kind for shot in shots], job.cuts, [stamp.start for stamp in stamps]
+            )
             effects = write_sounds(sounds, job.cuts[-1], folder / "effects.wav")
         captions = folder / "captions.ass"
+        credit = f"Source: {story.publisher}" if story else ""
         captions.write_text(
             build_ass(
-                job.words, job.script.lines, job.cuts, style, font,
-                config.settings.video, label_from=HOOK_SECONDS,
-                credit=f"Source: {story.publisher}" if story else "",
+                job.words, job.cuts[-1], style, font, video,
+                credit=credit, credit_from=HOOK_SECONDS,
             ),
             encoding="utf-8",
         )  # fmt: skip
-        hook = text_card(job.script.hook, folder / "hook.png", style, font, config.settings.video)
+        hook = title_card(job.script.hook, folder / "hook.png", style, title_font, video)
         music = self._pick_music(job)
         logos = sorted((config.assets_dir / "brand").glob("*.png"))
         output = render(
             RenderPlan(
-                clips=clips,
+                clips=[shot.path for shot in shots],
                 cuts=job.cuts,
-                transitions=transitions,
                 hook_card=hook,
                 captions=captions,
                 fonts_dir=fonts,
@@ -367,6 +375,7 @@ class Pipeline:
                 output=folder / f"{job.id}.mp4",
                 video=config.settings.video,
                 audio=config.settings.audio,
+                stamps=stamps,
                 music=music,
                 effects=effects,
                 watermark=logos[0] if logos else None,

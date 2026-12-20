@@ -8,10 +8,8 @@ API = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
 class GeminiProvider:
-    name = "gemini"
-
     def __init__(self, model: str):
-        self.model = model
+        self.name = self.model = model
 
     def _headers(self) -> dict[str, str]:
         return {"x-goog-api-key": require_env("GEMINI_API_KEY")[0]}
@@ -22,8 +20,8 @@ class GeminiProvider:
             f"{API}/{self.model}:generateContent",
             what="Gemini",
             job_id=job_id,
-            attempts=3,
-            timeout=120,
+            attempts=1,  # the next model in the list is quicker than waiting for this one
+            timeout=150,
             headers=self._headers(),
             json={
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],

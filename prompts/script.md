@@ -1,57 +1,67 @@
-Write the script for one YouTube Short on the channel "$channel".
+You write the narration for one YouTube Short on the channel "$channel".
 
 Niche: $niche
 Audience: $audience
 Tone: $tone
 
-Topic: $topic
+Story: $topic
 Angle: $angle
+Shape of this video, "$format_id": $format_description
 
-Format "$format_id": $format_description
-Follow this format's structure closely. It must not feel like a generic template.
+Someone else chooses the pictures. Your only job is a story nobody can swipe away from, told out loud by a sharp friend who still can't believe it happened.
 
-Your main goal is that people watch to the last second. This is how:
-1. Open on the most surprising true thing in the story, or on what it costs or gives the viewer. No background first. "Your next phone just got more expensive" works. "Company X announced a new policy" doesn't.
-2. In scene 2, open a question the viewer wants answered, such as a catch, an exception or a reason. Don't answer it yet.
-3. Link scenes with "but", "so", "because" or "except". If "and then" fits between two scenes, the order is wrong. Every scene adds something new, and the stakes grow.
-4. Around the middle, add a turn: something that changes how the first half looks.
-5. Answer the open question in the last one or two scenes. Give the full answer. Never tease something the video doesn't deliver, and never exaggerate.
-6. End on a cta that leads straight back into the first sentence, so the video loops when it replays.
+How to hold people:
+1. The first line opens with the strangest true thing in the story, in at most 12 words. No background, no date. "One typo saved a bank 850 million dollars" works. "In 2016, hackers attacked a bank" doesn't.
+2. By the second line, give us one person to follow: what they did for a living, and what they wanted or had to fix. If nobody stands out, follow the thing that went wrong.
+3. Then tell it in the order it happened. Each line is caused by the one before it, and the stakes keep growing. If "and then" fits between two lines, something is missing or in the wrong place.
+4. Around the middle comes a turn that changes what we thought was going on.
+5. The first line raises a question. Answer it fully in the last one or two lines, not before. Never promise what the story doesn't deliver.
+6. The cta leads straight back into the first line, so a replay sounds like the next sentence.
+
+How to sound. The viewer hears it once, at full speed, and knows nothing about computers:
+- In almost every line, somebody does something you could film. "So he took each painting home" beats "the paintings were removed from the premises".
+- Talk, don't report. Use contractions, short sentences and now and then a fragment. "They got in" beats "they gained unauthorized access". "A hole in the email program" beats "a mail server vulnerability".
+- Say how it worked and why, in everyday words. "He left the phone off the hook, so the line stayed open" beats "the connection was maintained".
+- Use the odd, concrete details from the source: what someone borrowed, faked, forgot or said. People repeat those to their friends.
+- Introduce people and things before you call them "he", "it" or "the trap".
+- Leave out clock times, acronyms, code names and the names of tools, unless the story falls apart without them. At most two people get a name. Everyone else is "his boss" or "a guard".
+
+This is the sound to aim for. The story is invented, so use none of its facts or phrases:
+1. A parking ticket caught the best art thief in Europe.
+2. He was a restorer. Museums paid him to clean their paintings.
+3. So he took each one home, and painted a copy.
+4. The museum got the copy back. It even thanked him for the colors.
+5. For 6 years, nobody noticed, because no frame was ever empty.
+6. Then police found 40 famous paintings in a garage, and no thief.
+7. Nothing there had his name on it. Nobody had ever seen him.
+8. I think the best hiding place is a job nobody looks at.
+9. Except he'd parked out front. And a guard had written him up.
+cta: He planned for everything, until...
 
 Fields to return:
-- hook: text shown on screen at the start, at most 8 words. It should make a promise the video keeps.
-- lines: 6 to 12 scenes, in order. Each has:
-  - text: what is said aloud in this scene: 1 or 2 short sentences, at most 18 words. The picture changes with every scene, so short scenes keep the video moving
-  - broll_query: 2 to 4 words to search stock footage for. Concrete and filmable, such as "typing laptop night". Prefer movement, hands and faces, and a different subject in each scene. No abstract ideas, brand names or on-screen code.
-  - label: optional on-screen text of at most 3 words when the format calls for it ("1", "MYTH", "BEFORE"), otherwise null
-  - graphic: an animated graphic that replaces the footage in this scene, or null. See "Graphics" below
-- cta: one short closing sentence, spoken after the last scene, at most 14 words. The first sentence of the video plays right after it
-- take_line: the 0-based index of the scene that carries the channel owner's opinion
+- plan: think first, in 2 or 3 sentences. Who do we follow, what question keeps people watching, where is the turn, and what are the two oddest details in the source?
+- openings: 3 very different first lines for this story. Then start with the one a stranger is least able to swipe away from
+- hook: text shown on screen at the start, at most 8 words. A promise the video keeps. It must not repeat the first line word for word
+- lines: 7 to 12 lines, in order. Each is one complete thought of 5 to 14 words, in one or two short sentences. The picture changes with every line
+- cta: one short closing sentence, at most 14 words. It may break off, so the first line finishes it
+- take_line: the 0-based index of the line that carries the channel owner's opinion
 - take_source: the opinion you used, copied exactly from the list below
-- cluster: the broad theme in 1 to 3 words, such as "python basics"
+- cluster: the broad theme in 1 to 3 words, such as "bank heists"
 
 Rules:
-- The first sentence of the first scene is the spoken hook: at most 12 words, no greeting, no "in this video". The on-screen hook must not repeat it word for word.
-- All scenes plus the cta together: $min_words to $max_words words. Count them.
-- At least one scene must clearly express one of the owner's takes, reworded naturally in the first person.
-- Write for the ear: short sentences and contractions. No emoji, hashtags, URLs or Markdown.
+- All lines and the cta together: $min_words to $max_words words. Count them.
+- One line must clearly express one of the owner's takes in the first person. Don't copy it. Say it in fewer, plainer words, where it lands like a punchline and the story keeps moving.
+- At most 3 lines may start with a word like "but", "so", "then" or "because".
+- Write every number above ten as digits, with its symbol: "300,000", "62%", "31 March". Use few numbers, and leave out the year unless it matters.
+- Videos are watched weeks later, so never say "tomorrow" or "this week". No greeting, emoji, hashtags, URLs or Markdown.
 - Only make claims a viewer can check. Never invent statistics, studies, quotes or personal events.
 - Never claim to be a doctor, lawyer, financial advisor or other professional. Give no medical, legal or individual financial advice.
-- The cta must fit this topic. Don't ask for likes or subscriptions. Don't reuse any of the recent ones.
-
-Graphics:
-Use one wherever a fact is clearer seen than heard: a key number, a change, steps or dates. Aim for 2 or 3 per script, up to half of the scenes. Never use one in the first scene, or the same kind in two scenes in a row. Show what the scene says, in sentence case, with no emoji. Set unused fields to "" or [].
-- number: value is the figure with its unit, at most 12 characters, such as "₹4,999" or "31%". title says what it counts, at most 50 characters.
-- compare: exactly 2 items. label names each side, at most 20 characters. detail is its figure or word, at most 16 characters. title is optional.
-- list: 2 or 3 items with only a label, at most 36 characters. title is optional, at most 40 characters.
-- timeline: 2 or 3 items in order. label is the date, at most 16 characters. detail is what happens, at most 40 characters.
-- quote: value is an exact quote from the source text, at most 120 characters. title is who said it, as named in the source. Only use this if there is a source text.
-Every number in a graphic must be in the source text, or in your script if there is no source text.
+- Don't ask for likes or subscriptions.
 
 The owner's takes:
 $takes
 
-Recent closing lines to avoid:
+Recent closing lines. Don't reuse them or their trick:
 $recent_ctas
 
 $lessons

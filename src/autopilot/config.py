@@ -35,7 +35,7 @@ class Persona(Strict):
     voice_mode: Literal["ai", "own"] = "ai"
     kokoro_voice: str = "am_michael"
     tone: str
-    opinions: list[str] = Field(min_length=1)
+    opinions: list[str] = []  # for topics made up here. A story comes with the take I picked
     banned_topics: list[str] = []
 
 
@@ -45,11 +45,12 @@ class Format(Strict):
 
 
 class VisualStyle(Strict):
+    """Everything on screen is solid black, white or the accent color."""
+
     id: str
-    caption_color: str = Field(pattern=HEX_COLOR)
-    highlight_color: str = Field(pattern=HEX_COLOR)
-    font: str
-    transition: Literal["punchy", "smooth", "fade", "cut"] = "punchy"
+    accent_color: str = Field("#19BC9C", pattern=HEX_COLOR)
+    font: str  # captions and small text
+    title_font: str = "Anton-Regular"  # the hook, stamps and big numbers
 
 
 class Schedule(Strict):
@@ -95,7 +96,7 @@ class VideoSettings(Strict):
 
 
 class AudioSettings(Strict):
-    voice_speed: float = Field(1.1, ge=0.8, le=1.3)  # AI voice only
+    voice_speed: float = Field(1.2, ge=0.8, le=1.3)  # AI voice only
     sound_effects: bool = True
     effects_volume_db: float = -14
     music_volume_db: float = -20
@@ -106,11 +107,11 @@ class AudioSettings(Strict):
 class LLMChoice(Strict):
     provider: Literal["gemini", "groq"]
     model: str
+    writes: bool = True  # good enough for scripts. The others only help out
 
 
 class LLMSettings(Strict):
-    primary: LLMChoice
-    fallback: LLMChoice | None = None
+    models: list[LLMChoice] = Field(min_length=1)  # tried in this order
 
 
 class WhisperSettings(Strict):
@@ -139,26 +140,30 @@ class YouTubeSettings(Strict):
         return self
 
 
-class NewsSource(Strict):
+class StorySource(Strict):
     name: str
-    type: Literal["rss", "hackernews"] = "rss"
+    type: Literal["wikipedia", "rss", "hackernews"] = "rss"
     url: str = ""
     min_points: int = 0  # Hacker News only
+    categories: list[str] = []  # Wikipedia only
 
     @model_validator(mode="after")
-    def _feeds_need_a_url(self) -> NewsSource:
+    def _complete(self) -> StorySource:
         if self.type == "rss" and not self.url.startswith("http"):
-            raise ValueError(f"news source {self.name!r} needs a feed url")
+            raise ValueError(f"story source {self.name!r} needs a feed url")
+        if self.type == "wikipedia" and not self.categories:
+            raise ValueError(f"story source {self.name!r} needs at least one category")
         return self
 
 
-class NewsSettings(Strict):
+class StorySettings(Strict):
     enabled: bool = False
-    max_age_hours: float = Field(48, gt=0)
+    max_age_hours: float = Field(48, gt=0)  # for feeds. Wikipedia's stories don't get old
+    keep_days: float = Field(14, gt=0)  # how long a story waits for my choice
     stories_per_run: int = Field(3, ge=1, le=5)
-    min_relevance: int = Field(6, ge=0, le=10)
-    publish: Literal["soon", "slots"] = "soon"
-    sources: list[NewsSource] = []
+    min_interest: int = Field(7, ge=0, le=10)
+    publish: Literal["soon", "slots"] = "slots"
+    sources: list[StorySource] = []
     avoid_domains: list[str] = []
 
 
@@ -170,7 +175,7 @@ class Settings(Strict):
     broll: BrollSettings = BrollSettings()
     dedupe: DedupeSettings = DedupeSettings()
     youtube: YouTubeSettings = YouTubeSettings()
-    news: NewsSettings = NewsSettings()
+    stories: StorySettings = StorySettings()
 
 
 class Config(BaseModel):
@@ -259,6 +264,14 @@ def load_environment(root: Path = ROOT) -> None:
     load_dotenv(root / ".env")
 
 
+def require_takes(channel: ChannelConfig, settings: Settings) -> None:
+    """Every script needs an opinion of mine. Stories bring one, made-up topics don't."""
+    if not settings.stories.enabled and not channel.persona.opinions:
+        raise ConfigError("channel.yaml: add one of your persona.opinions, or turn on stories")
+
+
 def load_config(root: Path = ROOT) -> Config:
     load_environment(root)
-    return Config(channel=load_channel(root), settings=load_settings(root), root=root)
+    config = Config(channel=load_channel(root), settings=load_settings(root), root=root)
+    require_takes(config.channel, config.settings)
+    return config

@@ -2,13 +2,19 @@ import base64
 import io
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from PIL import Image
 
 from autopilot import broll, illustrate
-from autopilot.errors import ConfigError, ProviderError
+from autopilot.config import VideoSettings
+from autopilot.errors import ConfigError
 from autopilot.models import JobStatus
+from autopilot.utils.ffmpeg import FFmpegError
 from autopilot.utils.logging import redact
+
+ACCENT = (25, 188, 156)  # #19BC9C
+SMALL = VideoSettings(width=270, height=480, fps=10)
 
 
 @pytest.fixture
@@ -21,6 +27,20 @@ def answer(data) -> SimpleNamespace:
     return SimpleNamespace(json=lambda: data)
 
 
+def drawing(background="black") -> Image.Image:
+    """What the model sends: white and red on black."""
+    image = Image.new("RGB", (128, 228), background)
+    image.paste("white", (30, 60, 60, 160))
+    image.paste((215, 25, 30), (70, 60, 100, 160))
+    return image
+
+
+def encoded(image: Image.Image) -> dict:
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return {"result": {"image": base64.b64encode(buffer.getvalue()).decode()}}
+
+
 def test_it_is_optional_but_needs_both_values(monkeypatch, keys):
     assert illustrate.enabled()
     monkeypatch.delenv("CLOUDFLARE_API_TOKEN")
@@ -31,20 +51,17 @@ def test_it_is_optional_but_needs_both_values(monkeypatch, keys):
 
 
 def test_a_picture_is_requested_and_saved(monkeypatch, keys, tmp_path):
-    buffer = io.BytesIO()
-    Image.new("RGB", (90, 160), "teal").save(buffer, "JPEG")
     sent = {}
 
     def fake(method, url, *, headers, files, **kwargs):
         sent.update(url=url, headers=headers, files=files)
-        return answer({"result": {"image": base64.b64encode(buffer.getvalue()).decode()}})
+        return answer(encoded(drawing()))
 
     monkeypatch.setattr(illustrate, "request", fake)
-    saved = illustrate.illustrate("server room", tmp_path / "a" / "x.png")
-    assert Image.open(saved).size == (90, 160)
-    assert (
-        "server room" in sent["files"]["prompt"][1] and "not a photo" in sent["files"]["prompt"][1]
-    )
+    saved = illustrate.illustrate("a crow with a key. ", tmp_path / "a" / "x.png")
+    assert Image.open(saved).size == (128, 228)
+    prompt = sent["files"]["prompt"][1]
+    assert "illustration of a crow with a key. Strictly" in prompt and "not a photo" in prompt
     assert sent["headers"] == {"Authorization": "Bearer token-456"}
     assert redact(sent["url"] + "token-456").count("[CLOUDFLARE_") == 2
 
@@ -58,6 +75,64 @@ def test_a_useless_answer_is_an_error(monkeypatch, keys, tmp_path, bad):
         illustrate.illustrate("server room", tmp_path / "x.png")
 
 
+def test_a_drawing_must_be_on_black(monkeypatch, keys, tmp_path):
+    for background in ("white", (90, 90, 100)):
+        picture = encoded(drawing(background))
+        monkeypatch.setattr(illustrate, "request", lambda *a, p=picture, **k: answer(p))
+        with pytest.raises(illustrate.IllustrationError, match="black background"):
+            illustrate.illustrate("server room", tmp_path / "x.png")
+    assert not (tmp_path / "x.png").exists()
+
+
+def test_a_printed_border_is_cut_off():
+    framed = drawing()
+    for box in ((3, 3, 125, 5), (3, 223, 125, 225), (3, 3, 5, 225), (123, 3, 125, 225)):
+        framed.paste("white", box)
+    inside = illustrate._without_border(framed)
+    assert inside.width < 128 and np.asarray(inside)[:, :3].max() == 0
+    assert illustrate._without_border(drawing()).size == (128, 228)
+
+
+def test_a_drawing_is_split_into_white_and_accent(tmp_path):
+    drawing().save(tmp_path / "a.png")
+    white, accent = illustrate.separate(tmp_path / "a.png", 256, 456)
+    assert white.shape == accent.shape == (456, 256)
+    assert white[220, 90] == 1 and accent[220, 90] == 0
+    assert white[220, 170] == 0 and accent[220, 170] == 1
+    assert white[:100].max() == accent[:100].max() == 0
+
+
+def frames(path, hook_until=0.0, zooms=()) -> list[np.ndarray]:
+    found = illustrate.drawing_frames(
+        path, 1.5, SMALL, "#19BC9C", list(zooms), hook_until=hook_until
+    )
+    return [np.frombuffer(frame, np.uint8).reshape(480, 270, 3) for frame in found]
+
+
+def test_a_drawing_appears_in_black_white_and_the_accent(tmp_path):
+    drawing().save(tmp_path / "a.png")
+    shown = frames(tmp_path / "a.png")
+    assert len(shown) == 15 and shown[0].max() == 0  # it draws itself
+    last = shown[-1].reshape(-1, 3).astype(int)
+    for color, share in (((0, 0, 0), 0.6), ((255, 255, 255), 0.08), (ACCENT, 0.08)):
+        assert (np.abs(last - color).max(axis=1) <= 2).mean() > share
+    assert (shown[-1] != shown[-3]).any()  # the lines shimmer
+
+
+def test_the_opening_drawing_is_there_at_once_and_waits_below_the_hook(tmp_path):
+    drawing().save(tmp_path / "a.png")
+    shown = frames(tmp_path / "a.png", hook_until=0.8)
+    tops = [int(np.argmax(frame.max(axis=(1, 2)) > 200)) for frame in (shown[0], shown[-1])]
+    assert shown[0].max() == 255 and tops[0] - tops[1] > 30
+
+
+def test_snap_zooms_bring_a_drawing_closer(tmp_path):
+    drawing().save(tmp_path / "a.png")
+    plain = frames(tmp_path / "a.png")[-1]
+    closer = frames(tmp_path / "a.png", zooms=[0.5])[-1]
+    assert (closer.max(axis=2) > 100).sum() > 1.05 * (plain.max(axis=2) > 100).sum()
+
+
 def test_the_model_is_checked(monkeypatch, keys):
     found = [{"name": illustrate.MODEL}]
     monkeypatch.setattr(illustrate, "request", lambda *a, **k: answer({"result": found}))
@@ -67,36 +142,38 @@ def test_the_model_is_checked(monkeypatch, keys):
         illustrate.check()
 
 
-def test_scenes_without_footage_are_illustrated_until_it_fails(
-    config, state, make_job, monkeypatch
-):
-    """Coverr first, then a picture. After a failure, the rest get a simpler search."""
+def test_drawings_stand_in_for_clips_that_are_not_found(studio, make_job):
     job = make_job(JobStatus.VOICED, voice_mode="own")
-    queries = [scene.broll_query for scene in job.script.lines]
-    clip = broll.Clip("coverr_1", "u", 1080, 1920, 9)
-    asked, drawn = [], []
-
-    def find(query, *args):
-        asked.append(query)
-        return clip if query == queries[0] else None
-
-    def draw(subject, dest, job_id):
-        if len(drawn) == 2:
-            raise ProviderError("HTTP 429")
-        drawn.append(subject)
-        return dest
-
-    monkeypatch.setenv("COVERR_API_KEY", "key")
-    monkeypatch.setattr(broll, "find_clip", find)
-    monkeypatch.setattr(broll, "enabled", lambda: True)
-    monkeypatch.setattr(broll, "illustrate", draw)
-    monkeypatch.setattr(broll, "download", lambda *a, **k: None)
-    monkeypatch.setattr(broll, "run_ffmpeg", lambda *a, **k: None)
-    simpler = [f"simple {n}" for n in range(len(queries) - 3)]
-    monkeypatch.setattr(broll, "_simpler_queries", lambda scenes, *a: simpler[: len(scenes)])
-    style = config.channel.visual_styles[0]
-    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
+    scenes = job.script.lines
+    scenes[0].visual = "a cloud squeezed by a clamp"
+    queries = [scene.broll_query for scene in scenes]
+    studio.found = {queries[1]: broll.Clip("coverr_1", "u", 1080, 1920, 9)}
+    studio.simpler = ["simpler"]
     assert not job.synthetic
-    broll.gather_clips(job, [3.0] * len(queries), style, font, config, state, None)
-    assert drawn == queries[1:3] and asked == queries + simpler
-    assert job.clips == ["coverr_1"] and job.illustrations == 2 and job.synthetic
+    kinds = studio.shoot(job)
+    assert kinds == ["drawing", "clip", "drawing", "lines", "drawing", "drawing"]
+    assert studio.searched == [queries[1], queries[4], "simpler"]
+    assert sorted(studio.drawn) == sorted([scenes[0].visual, queries[2], queries[4], queries[5]])
+    assert job.clips == ["coverr_1"] and job.illustrations == 4 and job.synthetic
+
+
+def test_footage_stands_in_when_the_drawing_allowance_is_used_up(studio, make_job):
+    job = make_job(JobStatus.VOICED)
+    queries = [scene.broll_query for scene in job.script.lines]
+    studio.pictures = 0
+    studio.found = {
+        query: broll.Clip(f"coverr_{n}", "u", 1080, 1920, 9) for n, query in enumerate(queries[:3])
+    }
+    assert studio.shoot(job) == ["clip", "clip", "clip", "lines", "lines", "lines"]
+    assert job.illustrations == 0
+
+
+def test_an_unreadable_clip_becomes_a_line_animation(studio, make_job, monkeypatch):
+    def fail(source):
+        raise FFmpegError("moov atom not found")
+
+    job = make_job(JobStatus.VOICED)
+    queries = [scene.broll_query for scene in job.script.lines]
+    studio.found = {q: broll.Clip("coverr_1", "u", 1080, 1920, 9) for q in queries[1:2]}
+    monkeypatch.setattr(broll, "measure_tone", fail)
+    assert studio.shoot(job)[:2] == ["drawing", "lines"] and job.clips == []

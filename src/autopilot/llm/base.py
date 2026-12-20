@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 from string import Template
@@ -20,6 +21,15 @@ log = logging.getLogger(__name__)
 M = TypeVar("M", bound=BaseModel)
 Check = Callable[[M], list[str]]  # returns the problems found, empty when the answer is fine
 MAX_TRIES = 3
+USED_UP = re.compile(r"per ?day", re.IGNORECASE)  # how an error names a daily limit
+BUSY = re.compile(r"HTTP (429|503)")
+BUSY_WAITS = (20, 60)  # seconds before asking a busy writer again. A better script is worth it
+# Hyphens and spaces that some models use and the fonts can't draw, written directly or as JSON
+# escapes.
+LOOKALIKES = {
+    r"[\u2010\u2011]|\\u201[01]": "-",
+    r"[\u00a0\u2009\u202f]|\\u(00a0|2009|202f)": " ",
+}
 
 
 class LLMProvider(Protocol):
@@ -32,12 +42,15 @@ class LLMProvider(Protocol):
 
 class JSONGenerator(Protocol):
     def generate_json(
-        self, prompt: str, schema: type[M], *, check: Check | None = None, job_id: str | None = None
-    ) -> M: ...
+        self, prompt: str, schema: type[M], *, check: Check | None = None,
+        job_id: str | None = None, writing: bool = False,
+    ) -> M: ...  # fmt: skip
 
 
 def extract_json(text: str) -> str:
     """Drop a Markdown fence or chatter around the JSON object."""
+    for pattern, plain in LOOKALIKES.items():
+        text = re.sub(pattern, plain, text, flags=re.IGNORECASE)
     match = re.search(r"\{.*\}", text, re.DOTALL)
     return match.group(0) if match else text
 
@@ -47,20 +60,34 @@ def _problems(exc: ValidationError) -> list[str]:
 
 
 class LLMClient:
-    def __init__(self, providers: list[LLMProvider]):
+    def __init__(self, providers: list[LLMProvider], writers: list[LLMProvider] | None = None):
         self.providers = providers
+        self.writers = providers if writers is None else writers
+        self._used_up: set[str] = set()  # nothing left for today, so don't ask again
 
     def generate_json(
-        self, prompt: str, schema: type[M], *, check: Check | None = None, job_id: str | None = None
-    ) -> M:
-        failures = []
-        for provider in self.providers:
-            try:
-                return self._ask(provider, prompt, schema, check, job_id)
-            except AutopilotError as exc:
-                for_job(log, job_id).warning("LLM provider %s gave up: %s", provider.name, exc)
-                failures.append(f"{provider.name}: {exc}")
-        raise LLMError("No LLM provider gave a usable answer. " + " | ".join(failures))
+        self, prompt: str, schema: type[M], *, check: Check | None = None,
+        job_id: str | None = None, writing: bool = False,
+    ) -> M:  # fmt: skip
+        """The first usable answer. `writing` asks only the writers, and waits for busy ones."""
+        failures: list[str] = []
+        for provider in self.writers if writing else self.providers:
+            for wait in (0, *BUSY_WAITS) if writing else (0,):
+                if provider.name in self._used_up:
+                    break
+                if wait:
+                    time.sleep(wait)
+                try:
+                    return self._ask(provider, prompt, schema, check, job_id)
+                except AutopilotError as exc:
+                    for_job(log, job_id).warning("%s gave up: %s", provider.name, exc)
+                    failures.append(f"{provider.name}: {str(exc)[:300]}")
+                    if USED_UP.search(str(exc)):
+                        self._used_up.add(provider.name)
+                    elif not BUSY.search(str(exc)):
+                        break
+        reason = " | ".join(failures) or "every model is used up for today"
+        raise LLMError(f"No model gave a usable answer. {reason}")
 
     def _ask(
         self,
@@ -106,8 +133,12 @@ def build_client(settings: LLMSettings) -> LLMClient:
     def make(choice: LLMChoice) -> LLMProvider:
         return classes[choice.provider](choice.model)
 
-    choices = [settings.primary] + ([settings.fallback] if settings.fallback else [])
-    return LLMClient([make(choice) for choice in choices])
+    providers = [make(choice) for choice in settings.models]
+    pairs = zip(providers, settings.models, strict=True)
+    writers = [provider for provider, choice in pairs if choice.writes]
+    # The first writes best, so its few free requests are saved for that. It also means that
+    # another model checks its facts.
+    return LLMClient([*providers[1:], *providers[:1]], writers)
 
 
 def load_prompt(root: Path, name: str, **values: object) -> str:

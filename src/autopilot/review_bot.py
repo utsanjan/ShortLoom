@@ -15,15 +15,15 @@ from autopilot.models import (
     Idea,
     JobStatus,
     MusicTrack,
-    NewsStory,
+    Story,
     StoryStatus,
     VideoJob,
     now_utc,
 )
-from autopilot.news import article_to_use
 from autopilot.render import build_shrink_args
 from autopilot.schedule import local_label, publish_time
 from autopilot.state import State
+from autopilot.stories import article_to_use
 from autopilot.telegram import MAX_UPLOAD, Buttons, Telegram
 from autopilot.utils.ffmpeg import run_ffmpeg
 from autopilot.utils.logging import redact
@@ -116,7 +116,7 @@ def send_for_review(
     slot = publish_time(job, config, state, now_utc())
     caption = (
         f"{job.metadata.title}\n\n"
-        f"Format: {job.format_id} · Style: {job.style_id}\n"
+        f"Format: {job.format_id}\n"
         f"If approved now, live: {local_label(slot, config.channel.schedule)}"
     )
     notes = [f"📝 {job.topic.title}", job.script.full_text]
@@ -200,7 +200,7 @@ class ReviewBot:
             self.bot.set_buttons(job.telegram_message_id, None)
         self.bot.send_message(reply)
 
-    # News stories
+    # Stories
 
     def _story_button(self, action: Action) -> None:
         story_id, _, number = action.value.partition(":")
@@ -216,11 +216,11 @@ class ReviewBot:
                 return
             self.bot.answer_callback(action.callback_id, f"Take {number}")
             self._choose_take(story, story.takes[int(number) - 1])
-        elif item := article_to_use(story, self.config.settings.news.avoid_domains):
+        elif item := article_to_use(story, self.config.settings.stories.avoid_domains):
             self.bot.answer_callback(action.callback_id, "Using the article")
             self._use_source(story, item.url, item.source)
 
-    def _close_card(self, story: NewsStory, status: StoryStatus) -> None:
+    def _close_card(self, story: Story, status: StoryStatus) -> None:
         story.status = status
         self.state.save_stories()
         if story.message_id:
@@ -231,19 +231,19 @@ class ReviewBot:
             self.state.bot.produce_requested = True
             self.state.save_bot()
 
-    def _choose_take(self, story: NewsStory, take: str) -> None:
+    def _choose_take(self, story: Story, take: str) -> None:
         story.take = take
         self._close_card(story, StoryStatus.READY)
         self._request_run()
         self.bot.send_message(f"🎬 Next up: {story.headline}\nYour take: {take}")
 
-    def _use_source(self, story: NewsStory, url: str, publisher: str = "") -> None:
+    def _use_source(self, story: Story, url: str, publisher: str = "") -> None:
         story.source_url, story.publisher = url, publisher
         self._close_card(story, StoryStatus.RESOLVING)
         self._request_run()
         self.bot.send_message(f"🔎 I'll read that and send you takes for: {story.headline}")
 
-    def _story_reply(self, story: NewsStory, text: str) -> None:
+    def _story_reply(self, story: Story, text: str) -> None:
         if link := re.search(r"https?://[^\s<>]+", text):
             self._use_source(story, link.group(0))
         elif story.status == StoryStatus.NEEDS_SOURCE:

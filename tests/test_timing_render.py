@@ -4,34 +4,39 @@ from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from PIL import Image, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 from autopilot import broll
-from autopilot.broll import Clip, card_text, choose_clip, parse_coverr, parse_pixabay
+from autopilot.broll import Clip, choose_clip, parse_coverr, parse_pixabay, plan_kinds
 from autopilot.captions import (
-    LABEL_SIZE,
+    CAPTION_Y,
+    FONT_SIZE,
     ass_color,
     ass_time,
     build_ass,
-    caption_events,
+    chunk_end,
     chunk_words,
+    word_events,
 )
+from autopilot.cards import stack_words, stamp_card, title_card
 from autopilot.config import AudioSettings, VideoSettings
-from autopilot.effects import CUT, Transition
 from autopilot.errors import ProviderError
-from autopilot.models import JobStatus, Scene, Word
+from autopilot.models import Graphic, JobStatus, Scene, Word
 from autopilot.render import (
     RenderPlan,
+    Stamp,
     build_render_args,
     build_shrink_args,
-    clip_durations,
     frame_align,
     space_cuts,
 )
 from autopilot.transcribe import align, scene_boundaries
-from autopilot.utils.ffmpeg import escape_filter_path, find_ffmpeg
+from autopilot.utils.ffmpeg import escape_filter_path, find_ffmpeg, run_ffmpeg
 from autopilot.voice.kokoro_tts import speakable
+
+TEAL = (25, 188, 156)  # #19BC9C, the accent color
 
 
 def words(text: str, step: float = 0.4) -> list[Word]:
@@ -73,17 +78,37 @@ def test_cuts_are_spaced_and_on_frames():
 
 def test_caption_chunks():
     chunks = chunk_words(words("one two three four five six. Seven eight"), width, 2000)
-    assert [len(c) for c in chunks] == [4, 2, 2]
+    assert [len(c) for c in chunks] == [5, 1, 2]
     narrow = chunk_words(words("aaaa bbbb cccc"), width, 450)
     assert [len(c) for c in narrow] == [2, 1]
 
 
-def test_caption_events_never_overlap_or_leave_gaps_inside_a_chunk():
-    chunks = chunk_words(words("one two three four five"), width, 2000)
-    events = caption_events(chunks, 3.0, "&H00FFFFFF", width, 2000)
-    assert len(events) == 5
-    assert all(a[1] <= b[0] for a, b in pairwise(events))
-    assert events[0][1] == events[1][0]
+def test_a_number_stays_with_its_unit():
+    def lines(text, width_limit=2000, most=4):
+        chunks = chunk_words(words(text), width, width_limit, most)
+        return [" ".join(word.word for word in chunk) for chunk in chunks]
+
+    assert lines("free cloud from 15 GB to 5 GB.") == ["free cloud from", "15 GB to", "5 GB."]
+    assert lines("pay just about ₹130 a month") == ["pay just about", "₹130 a month"]
+    assert lines("from 31 Mar 2027 accounts close") == ["from 31 Mar 2027", "accounts close"]
+    assert lines("aaaa 30 Jun", 500, 9) == ["aaaa", "30 Jun"]
+    slow = words("by 30 Jun files vanish", step=1.5)  # a pause after every word
+    assert [len(chunk) for chunk in chunk_words(slow, width, 2000)] == [1, 2, 1, 1]
+
+
+def test_captions_light_up_word_by_word_without_gaps():
+    chunks = chunk_words(words("one two three four five six"), width, 2000)
+    events = [
+        event
+        for number, chunk in enumerate(chunks)
+        for event in word_events(chunk, chunk_end(chunks, number, 3.0))
+    ]
+    assert len(events) == 6 and all(a[1] == b[0] for a, b in pairwise(events))
+    waiting = [event[2].partition("}")[2].split() for event in events]  # fainter until spoken
+    assert waiting == [
+        ["two", "three", "four", "five"], ["three", "four", "five"], ["four", "five"], ["five"],
+        [], [],
+    ]  # fmt: skip
 
 
 def test_ass_formatting():
@@ -91,17 +116,20 @@ def test_ass_formatting():
     assert ass_time(3725.456) == "1:02:05.46"
 
 
-def test_ass_file_escapes_text_and_holds_labels_back(config, make_job):
-    job = make_job(JobStatus.VOICED)
-    style = config.channel.visual_styles[0]
-    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
-    cuts = [0, 2, 4, 6, 8, 10, 12]
+def caption_font(config) -> Path:
+    return config.assets_dir / "fonts" / f"{config.channel.visual_styles[0].font}.ttf"
+
+
+def test_captions_sit_on_a_strip_of_the_accent_color(config):
+    style, video = config.channel.visual_styles[0], VideoSettings()
     text = build_ass(
-        words("{\\b1}hi there"), job.script.lines, cuts, style, font, VideoSettings(), 1.5
+        words("{\\b1}hi there"), 4, style, caption_font(config), video, "Source: Wikipedia", 1.8
     )
-    assert "(/b1)hi" in text
-    assert "Dialogue: 1,0:00:01.50,0:00:02.00,Label" in text
-    assert "Montserrat ExtraBold" in text
+    events = [line for line in text.splitlines() if line.startswith("Dialogue")]
+    assert len(events) == 5  # a strip, two words, then the credit on its own strip
+    assert "\\1c&H009CBC19&" in events[0] and events[0].startswith("Dialogue: 0,0:00:00.00,")
+    assert "(/b1)hi" in text and "Poppins" in text
+    assert events[-1].startswith("Dialogue: 1,0:00:01.80,0:00:04.00,Credit")
 
 
 def test_speakable():
@@ -152,13 +180,14 @@ def test_footage_search_stops_when_coverr_fails(config, state, make_job, monkeyp
         raise ProviderError("HTTP 429")
 
     monkeypatch.setattr(broll, "request", limited)
-    monkeypatch.setattr(broll, "run_ffmpeg", lambda *a, **k: None)
+    monkeypatch.setattr(broll, "render_motion", lambda *a: (0.0, 0.0))
     job = make_job(JobStatus.VOICED)
     scenes = len(job.script.lines)
     style = config.channel.visual_styles[0]
     font = config.assets_dir / "fonts" / f"{style.font}.ttf"
-    paths = broll.gather_clips(job, [3.0] * scenes, style, font, config, state, None)
-    assert len(calls) == 1 and len(paths) == scenes and job.clips == []
+    shots = broll.gather_shots(job, [3.0] * scenes, style, font, config, state, None)
+    assert len(calls) == 1 and job.clips == []
+    assert [shot.kind for shot in shots] == ["lines"] * scenes
 
 
 def pixabay_hit(id=1, sizes=((2542, 1440), (1906, 1079), (1270, 719), (640, 360)), **changes):
@@ -219,11 +248,9 @@ def test_pixabay_searches_are_cached_for_a_day_without_the_key(config, monkeypat
     assert len(calls) == 2
 
 
-def test_pixabay_gets_what_coverr_missed_even_after_coverr_fails(
-    config, state, make_job, monkeypatch
-):
-    monkeypatch.setenv("COVERR_API_KEY", "key-one")
+def test_pixabay_gets_what_coverr_missed_even_after_coverr_fails(studio, make_job, monkeypatch):
     monkeypatch.setenv("PIXABAY_API_KEY", "key-two")
+    monkeypatch.setattr(broll, "enabled", lambda: False)  # so every other scene wants a clip
     asked = []
 
     def find(query, seconds, avoid, provider, *args):
@@ -233,15 +260,25 @@ def test_pixabay_gets_what_coverr_missed_even_after_coverr_fails(
         return Clip(f"{provider}_{len(asked)}", "u", 1920, 1080, 9)
 
     monkeypatch.setattr(broll, "find_clip", find)
-    monkeypatch.setattr(broll, "download", lambda *a, **k: None)
-    monkeypatch.setattr(broll, "run_ffmpeg", lambda *a, **k: None)
     job = make_job(JobStatus.VOICED)
-    scenes = len(job.script.lines)
-    style = config.channel.visual_styles[0]
-    font = config.assets_dir / "fonts" / f"{style.font}.ttf"
-    broll.gather_clips(job, [3.0] * scenes, style, font, config, state, None)
-    assert asked == ["coverr"] * 2 + ["pixabay"] * (scenes - 1)
-    assert [c.split("_")[0] for c in job.clips] == ["coverr"] + ["pixabay"] * (scenes - 1)
+    assert studio.shoot(job) == ["clip", "lines"] * 3
+    assert asked == ["coverr"] * 2 + ["pixabay"] * 2
+    assert [c.split("_")[0] for c in job.clips] == ["coverr", "pixabay", "pixabay"]
+
+
+def test_neighboring_scenes_look_different():
+    def scene(graphic=None):
+        return Scene(text="a", broll_query="a", graphic=graphic)
+
+    fact = Graphic(kind="number", value="5 GB", title="Free")
+    scenes = [scene(), scene(), scene(fact), scene(), scene(), scene()]
+    assert plan_kinds(scenes, True, True) == [
+        "drawing", "clip", "graphic", "drawing", "lines", "drawing",
+    ]  # fmt: skip
+    assert plan_kinds(scenes[:5], True, True)[-3:] == ["graphic", "clip", "drawing"]  # the payoff
+    assert plan_kinds(scenes[:5], True, False)[-3:] == ["graphic", "lines", "drawing"]
+    assert plan_kinds(scenes, False, True)[:2] == ["clip", "lines"]
+    assert set(plan_kinds(scenes, False, False)) == {"graphic", "lines"}
 
 
 def test_clip_choice():
@@ -255,39 +292,73 @@ def test_clip_choice():
     assert choose_clip([short], 5, set(), 3, True) is None
 
 
-def test_cards_without_footage_show_script_text_not_the_search_query():
-    scene = Scene(text="Try it on a list with many items now. They share data.", broll_query="desk")
-    assert card_text(scene, 1) == "They share data."
-    assert card_text(scene, 0) == ""
-    assert card_text(Scene(text="word " * 12, broll_query="desk"), 1) == ""
+def bounds(card: Path) -> tuple[int, int, int, int]:
+    return Image.open(card).getchannel("A").getbbox()
 
 
-@pytest.mark.parametrize("name", ["Montserrat-ExtraBold", "Inter-Bold"])
+@pytest.mark.parametrize(
+    "hook", ["Your free cloud is about to shrink", "Gone", "Anticonstitutionally misrepresented"]
+)
+def test_the_hook_and_stamps_stay_clear_of_the_captions_and_edges(config, tmp_path, hook):
+    style, video = config.channel.visual_styles[0], VideoSettings()
+    font = config.assets_dir / "fonts" / f"{style.title_font}.ttf"
+    for make, lowest in ((title_card, 0.5), (stamp_card, 0.82)):
+        left, top, right, bottom = bounds(make(hook, tmp_path / "a.png", style, font, video))
+        assert left >= 60 and right <= 1020
+        assert top > video.height * (CAPTION_Y + 0.03) and bottom < video.height * lowest
+    assert bounds(title_card("", tmp_path / "a.png", style, font, video)) is None
+
+
+def test_only_the_last_strip_of_the_hook_is_in_color(config, tmp_path):
+    style, video = config.channel.visual_styles[0], VideoSettings()
+    font = config.assets_dir / "fonts" / f"{style.title_font}.ttf"
+    card = title_card("A ten dollar name stopped it", tmp_path / "a.png", style, font, video)
+    pixels = np.asarray(Image.open(card))
+    rows = np.flatnonzero((pixels == (*TEAL, 255)).all(axis=2).any(axis=1))
+    ink = np.flatnonzero(pixels[..., 3].any(axis=1))
+    assert rows[-1] >= ink[-1] - 3 and rows[0] > ink[0] + 60
+
+
+def test_lines_of_a_card_are_about_as_wide_as_each_other(config):
+    font = ImageFont.truetype(str(config.assets_dir / "fonts" / "Anton-Regular.ttf"), 100)
+    text = "YOUR FREE CLOUD IS ABOUT TO SHRINK"
+    lines = stack_words(text.split(), 3, font)
+    widths = [font.getlength(line) for line in lines]
+    assert " ".join(lines) == text and max(widths) < 1.6 * min(widths)
+
+
+@pytest.mark.parametrize("name", ["Poppins-Regular", "Anton-Regular"])
 def test_captions_are_drawn_as_wide_as_they_are_measured(tmp_path, config, name):
     """libass and Pillow size fonts differently, and a missing font falls back silently."""
     font = config.assets_dir / "fonts" / f"{name}.ttf"
     style = config.channel.visual_styles[0]
-    scene = Scene(text="x", broll_query="x", label="HamburgHH")
-    ass = build_ass([], [scene], [0, 1], style, font, VideoSettings())
-    (tmp_path / "c.ass").write_text(
-        ass.replace(",1,7,3,5,", ",1,0,0,5,").replace("\\fad(120,0)", "")
-    )
+    ass = build_ass(
+        [Word(word="HamburgHH", start=0, end=1)], 1, style, font, VideoSettings()
+    ).replace("&H00000000,&H00000000,&H00000000,&H00000000", "&H00FFFFFF,&H00FFFFFF,&H0,&H0")
+    strips = [line for line in ass.splitlines() if not line.startswith("Dialogue: 0")]
+    (tmp_path / "c.ass").write_text("\n".join(strips))
     subprocess.run(
         [find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=black:s=1080x1920:d=0.1", "-vf",
          f"subtitles=c.ass:fontsdir={escape_filter_path(font.parent)}", "-frames:v", "1", "c.png"],
         cwd=tmp_path, check=True,
     )  # fmt: skip
-    mask = Image.open(tmp_path / "c.png").convert("L").point(lambda v: 255 * (v > 100))
-    left, _, right, _ = mask.getbbox()
-    expected = ImageFont.truetype(str(font), LABEL_SIZE).getbbox("HamburgHH")
-    assert right - left == pytest.approx(expected[2] - expected[0], rel=0.03)
+
+    def ink(image: Image.Image) -> int:
+        left, _, right, _ = image.point(lambda v: 255 * (v > 100)).getbbox()
+        return right - left
+
+    expected = Image.new("L", (600, 120))
+    face = ImageFont.truetype(str(font), FONT_SIZE)
+    ImageDraw.Draw(expected).text((20, 20), "HamburgHH", 255, face)
+    assert ink(Image.open(tmp_path / "c.png").convert("L")) == pytest.approx(
+        ink(expected), rel=0.02
+    )
 
 
 def plan(**changes) -> RenderPlan:
     values = {
         "clips": [Path("a.mp4"), Path("b.mp4"), Path("c.mp4")],
         "cuts": [0, 3, 7, 10],
-        "transitions": [CUT, CUT],
         "hook_card": Path("hook.png"),
         "captions": Path("captions.ass"),
         "fonts_dir": Path("fonts"),
@@ -302,35 +373,29 @@ def graph(args: list[str]) -> str:
     return args[args.index("-filter_complex") + 1]
 
 
-def test_render_command_with_cuts_and_no_music():
+def test_render_command_without_music():
     args = build_render_args(plan())
-    assert graph(args).count("transition=fade:duration=0.0333") == 2
-    assert "sidechaincompress" not in graph(args)
-    assert "loudnorm=I=-14" in graph(args)
+    text = graph(args)
+    frames = [f"trim=end_frame={count}" in text for count in (90, 120, 90)]
+    assert all(frames) and "concat=n=3" in text
+    assert "sidechaincompress" not in text and "loudnorm=I=-14" in text
     assert args[args.index("-t", args.index("[a]")) + 1] == "10.000"
     assert args[args.index("-crf") + 1] == "21" and "+faststart" in args
 
 
-def test_render_command_with_fades_music_and_logo():
+def test_render_command_with_stamps_music_and_logo():
+    stamps = [Stamp(Path("s1.png"), 3.45, 7), Stamp(Path("s2.png"), 7.45, 10)]
     args = build_render_args(
-        plan(
-            transitions=[Transition("slideup", 6), CUT], music=Path("m.mp3"),
-            watermark=Path("logo.png"), effects=Path("fx.wav"),
-        )
-    )  # fmt: skip
+        plan(stamps=stamps, music=Path("m.mp3"), watermark=Path("logo.png"), effects=Path("fx.wav"))
+    )
     text = graph(args)
-    assert "xfade=transition=slideup:duration=0.2000:offset=3.000[x1]" in text
-    assert "[7:a]" in text and "[say][low][effects]amix=inputs=3" in text
-    assert "offset=7.000[x2]" in text
-    assert "[5:a]" in text and "volume=-20" in text and "sidechaincompress" in text
-    assert "[6:v]" in text
+    # Three clips, the hook, two stamps, the voice, music, logo and effects.
+    assert "[3:v]" in text and "PTS+3.450/TB[stamp1]" in text and "PTS+7.450/TB[stamp2]" in text
+    assert args[args.index("s1.png") - 2] == "3.550"
+    assert "[6:a]" in text and "[7:a]" in text and "[8:v]" in text and "[9:a]" in text
+    assert "[say][low][effects]amix=inputs=3" in text and "volume=-20" in text
     no_duck = plan(music=Path("m.mp3"), audio=AudioSettings(duck_under_voice=False))
     assert "sidechaincompress" not in graph(build_render_args(no_duck))
-
-
-def test_crossfades_do_not_change_the_length():
-    lengths = clip_durations([0, 3, 7, 10], [Transition("slideup", 6), CUT], 30)
-    assert lengths == pytest.approx([3.2, 4 + 1 / 30, 3])
 
 
 def test_shrink_stays_under_the_limit():
@@ -344,8 +409,10 @@ def test_awkward_paths_work_in_a_filter(tmp_path, config):
     folder.mkdir()
     captions = folder / "c.ass"
     captions.write_text(
-        build_ass(words("hi there"), [], [0, 1], config.channel.visual_styles[0],
-                  config.assets_dir / "fonts" / "Inter-Bold.ttf", VideoSettings())
+        build_ass(
+            words("hi there"), 1, config.channel.visual_styles[0], caption_font(config),
+            VideoSettings(),
+        )
     )  # fmt: skip
     source = "color=s=108x192:d=0.1"
     vf = f"subtitles=filename={escape_filter_path(captions)}"
@@ -354,3 +421,35 @@ def test_awkward_paths_work_in_a_filter(tmp_path, config):
         capture_output=True, text=True,
     )  # fmt: skip
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("brightness", [-0.35, 0, 0.3])
+def test_footage_is_printed_in_black_and_white_dots(tmp_path, brightness):
+    """Dark and bright clips must end up about equally dark."""
+    source, dest, frame = tmp_path / "in.mp4", tmp_path / "out.mp4", tmp_path / "out.png"
+    look = f"testsrc2=s=1280x720:r=30:d=1,eq=brightness={brightness}:contrast=0.6"
+    run_ffmpeg(["-f", "lavfi", "-i", look, str(source)])
+    video = VideoSettings()
+    screens = broll.write_screens(tmp_path, video)
+    tone = broll.measure_tone(source)
+    run_ffmpeg(broll.build_halftone_args(source, screens, dest, 0.8, video, tone))
+
+    def still(at: float) -> Image.Image:
+        run_ffmpeg(["-ss", str(at), "-i", str(dest), "-frames:v", "1", str(frame)])
+        return Image.open(frame)
+
+    first = np.asarray(still(0).convert("L"))
+    picture = still(0.6)
+    grey = np.asarray(picture.convert("L"))
+    assert 0 < (first > 215).mean() < 0.6 * (grey > 215).mean()  # the dots grow
+    assert grey.min() <= 2 and np.median(grey[grey < 40]) <= 2  # black without specks
+    assert (grey < 40).mean() > 0.25 and (grey > 215).mean() > 0.12
+    assert ((grey < 40) | (grey > 215)).mean() > 0.75  # hard dots
+    color = np.asarray(picture.convert("YCbCr"))[..., 1:].astype(int)
+    assert np.abs(color - 128).max() <= 3
+
+
+def test_an_empty_clip_is_refused(tmp_path):
+    (tmp_path / "bad.mp4").write_bytes(b"not a video")
+    with pytest.raises(broll.FFmpegError):
+        broll.measure_tone(tmp_path / "bad.mp4")

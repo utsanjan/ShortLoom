@@ -16,8 +16,8 @@ from autopilot.models import (
     BotState,
     Idea,
     JobStatus,
-    NewsStory,
     Performance,
+    Story,
     StoryStatus,
     VideoJob,
     now_utc,
@@ -48,7 +48,7 @@ class State:
         }
         self.used_topics: list[str] = self._load("used_topics.json", list[str], [])
         self.ideas: list[Idea] = self._load("ideas.json", list[Idea], [])
-        self.stories: list[NewsStory] = self._load("news.json", list[NewsStory], [])
+        self.stories: list[Story] = self._load("stories.json", list[Story], [])
         self.bot: BotState = self._load("bot.json", BotState, BotState())
         self.performance: Performance = self._load("performance.json", Performance, Performance())
 
@@ -91,14 +91,14 @@ class State:
     def save_ideas(self) -> None:
         self._save("ideas.json", [idea.model_dump(mode="json") for idea in self.ideas])
 
-    def story(self, story_id: str | None) -> NewsStory | None:
+    def story(self, story_id: str | None) -> Story | None:
         return next((story for story in self.stories if story.id == story_id), None)
 
-    def stories_with(self, *statuses: StoryStatus) -> list[NewsStory]:
+    def stories_with(self, *statuses: StoryStatus) -> list[Story]:
         return [story for story in self.stories if story.status in statuses]
 
     def save_stories(self) -> None:
-        self._save("news.json", [story.model_dump(mode="json") for story in self.stories])
+        self._save("stories.json", [story.model_dump(mode="json") for story in self.stories])
 
     def compact(self) -> None:
         """Drop bulky details that finished work no longer needs."""

@@ -9,12 +9,13 @@ import re
 import socket
 from dataclasses import dataclass, field
 from functools import lru_cache
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import requests
 
-from autopilot.errors import PageError
+from autopilot.errors import PageError, ProviderError
+from autopilot.utils.retry import request
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +25,13 @@ MAX_BYTES = 8_000_000
 MAX_REDIRECTS = 5
 MAX_PDF_PAGES = 12
 TIMEOUT = 25
+WIKIPEDIA = "wikipedia.org"
+# Everything from here on in an article is lists and links.
+WIKI_END = re.compile(
+    r"^=+ *(See also|References|Notes|Citations|Sources|External links|Further reading"
+    r"|Bibliography|In popular culture) *=+ *$",
+    re.MULTILINE | re.IGNORECASE,
+)
 
 
 @dataclass
@@ -118,7 +126,38 @@ def parse_html(html: str, url: str) -> Page:
     return Page(url, text, [(label, target) for target, label in links.items()])
 
 
+def wikipedia(host: str = f"en.{WIKIPEDIA}", **params: object) -> dict:
+    """Ask Wikipedia's free API. It limits how often, so ask for many things at once."""
+    response = request(
+        "GET",
+        f"https://{host}/w/api.php",
+        what="Wikipedia",
+        headers=HEADERS,
+        params={"action": "query", "format": "json", "formatversion": 2, **params},
+    )
+    try:
+        return response.json()["query"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise PageError("Wikipedia's answer could not be read") from exc
+
+
+def _wikipedia_article(url: str) -> Page:
+    """The plain text of an article, without tables, notes or links."""
+    parts = urlsplit(url)
+    title = unquote(parts.path.removeprefix("/wiki/")).replace("_", " ")
+    host = (parts.hostname or "").replace(".m.", ".")
+    try:
+        found = wikipedia(host, titles=title, prop="extracts", explaintext=1, redirects=1)
+    except ProviderError as exc:
+        raise PageError(str(exc)) from exc
+    text = (found.get("pages") or [{}])[0].get("extract") or ""
+    text = WIKI_END.split(text, maxsplit=1)[0]
+    return Page(url, re.sub(r"^=+ *(.*?) *=+ *$", r"\1:", text, flags=re.MULTILINE))
+
+
 def read_page(url: str, *, respect_robots: bool = True) -> Page:
+    if on_domain(url, [WIKIPEDIA]) and urlsplit(url).path.startswith("/wiki/"):
+        return _wikipedia_article(url)
     if respect_robots and not allowed_by_robots(url):
         raise PageError(f"{domain(url)} does not allow automated reading")
     final, kind, body = _get(url)

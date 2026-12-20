@@ -257,7 +257,7 @@ def test_uploaded_becomes_published(state, make_job):
 def test_analytics_scoring(make_job):
     jobs = [
         make_job(JobStatus.PUBLISHED, format_id=name, youtube=YouTubeInfo(video_id=f"v{n}"))
-        for n, name in enumerate(["what_it_means", "hype_check", "hype_check", "do_this_now"])
+        for n, name in enumerate(["the_trick", "the_heist", "the_heist", "the_mistake"])
     ]
     rows = {
         "v0": {"views": 100, "averageViewPercentage": 50},
@@ -266,6 +266,6 @@ def test_analytics_scoring(make_job):
     }
     performance = score(jobs, rows)
     assert [v.video_id for v in performance.videos] == ["v1", "v2", "v0", "v3"]
-    assert performance.by_format == {"hype_check": 650, "what_it_means": 50, "do_this_now": 0}
+    assert performance.by_format == {"the_heist": 650, "the_trick": 50, "the_mistake": 0}
     text = summary_text(performance)
-    assert "Best format: hype_check" in text and "Suggestion:" in text
+    assert "Best format: the_heist" in text and "Suggestion:" in text

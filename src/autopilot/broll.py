@@ -1,4 +1,4 @@
-"""One clip per scene: a graphic, stock footage, an AI illustration or a gradient card."""
+"""One moving picture per scene: a graphic, an ink drawing, halftone footage or a line animation."""
 
 from __future__ import annotations
 
@@ -8,21 +8,27 @@ import logging
 import re
 import time
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
+import numpy as np
+from PIL import Image
 from pydantic import BaseModel
 
-from autopilot.cards import text_card
 from autopilot.config import Config, VideoSettings, VisualStyle, env
 from autopilot.effects import ZOOM, snap_zoom
 from autopilot.errors import AutopilotError
-from autopilot.graphics import render_graphic
-from autopilot.illustrate import build_motion_args, enabled, illustrate
+from autopilot.graphics import plan_graphic, render_graphic
+from autopilot.illustrate import enabled, illustrate, render_drawing
+from autopilot.ink import DOT_PITCH, dots
 from autopilot.llm.base import JSONGenerator, load_prompt
 from autopilot.models import Scene, VideoJob
+from autopilot.motion import HOME, Point, choose_motions, render_motion
+from autopilot.render import HOOK_SECONDS
 from autopilot.state import State
-from autopilot.utils.ffmpeg import FFmpegError, run_ffmpeg
+from autopilot.utils.ffmpeg import COLORS, TO_VIDEO, FFmpegError, read_ffmpeg, run_ffmpeg
 from autopilot.utils.logging import for_job
 from autopilot.utils.retry import download, request
 
@@ -30,12 +36,18 @@ log = logging.getLogger(__name__)
 
 RECENT_VIDEOS = 10
 PER_PAGE = 20
+# What scenes without a graphic show, in turn. Drawings carry the style, so they come up most.
+TURNS = ("drawing", "clip", "drawing", "lines")
+DRAWERS = 3  # pictures to ask for at the same time
+MIDTONE = 0.34  # where the middle brightness of a clip ends up. Low, so most of it stays black
+CLIP_FPS = 15  # halftone footage moves like an animation, and the dots stay calm
+HOLDING = (0.75, 0.5, 0.25)  # ink the screen holds back in a clip's first frames, so dots grow
+TOP = 1.25  # the highest threshold of a screen. Above 1, so it can hold back solid white as well
 MIN_SIDE = 700  # smaller clips look blurry when they fill the frame. Some 720p files have 719
 FULL_SIDE = 1060  # the same for 1080p. Anything larger is only a slower download
 SEARCH_CACHE_SECONDS = 24 * 3600  # Pixabay's API rules ask for this
 PROVIDERS = {"coverr": "COVERR_API_KEY", "pixabay": "PIXABAY_API_KEY"}  # in search order
 SMALL_WORDS = {"a", "an", "and", "at", "for", "in", "of", "on", "the", "to", "with"}
-GRADIENTS = [("0x1B1F3B", "0x53257A"), ("0x0B3C49", "0x16697A"), ("0x2D1E2F", "0x8C2F39")]
 
 
 @dataclass(frozen=True)
@@ -175,49 +187,94 @@ def find_clip(
     return None
 
 
-def build_normalize_args(
-    source: Path, dest: Path, seconds: float, video: VideoSettings, snap: str = "1"
+class Tone(NamedTuple):
+    """How to spread one clip's brightness, so dark and bright clips print alike."""
+
+    low: float
+    high: float
+    gamma: float
+
+
+def measure_tone(source: Path) -> Tone:
+    """From a few small frames of the first seconds."""
+    width, height = 90, 160
+    raw = read_ffmpeg([
+        "-t", "4", "-i", str(source), "-vf",
+        f"fps=2,scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},format=gray", "-f", "rawvideo",
+    ])  # fmt: skip
+    shades = np.frombuffer(raw, np.uint8).astype(np.float32)
+    if not len(shades):
+        raise FFmpegError("The clip has no readable frames")
+    low, high = np.percentile(shades, (2, 98))
+    high = max(high, low + 50)
+    middle = float(np.clip(np.median((shades - low) / (high - low)), 0.05, 0.95))
+    gamma = float(np.clip(np.log(MIDTONE) / np.log(middle), 0.6, 2.2))
+    return Tone(float(low), float(high), gamma)
+
+
+def write_screens(folder: Path, video: VideoSettings) -> Path:
+    """The halftone screen, after a few that let less ink through. Returns their name pattern."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for number, hold in enumerate((*HOLDING, 0)):
+        shades = np.minimum(dots(video.width, video.height) + hold, TOP) / TOP * 255
+        Image.fromarray(shades.astype(np.uint8)).save(folder / f"screen_{number}.png")
+    return folder / "screen_%d.png"
+
+
+def build_halftone_args(
+    source: Path,
+    screens: Path,
+    dest: Path,
+    seconds: float,
+    video: VideoSettings,
+    tone: Tone,
+    snap: str = "1",
+    grow: bool = True,
 ) -> list[str]:
-    """Fill the frame, add the snap zooms, and lift the color a little."""
+    """Print the clip in black and white: solid shadows and highlights, with dots in between."""
     # Scaled for the closest zoom, so zooming in doesn't blur.
     size = ":".join(str(round(side * (1 + ZOOM) / 2) * 2) for side in (video.width, video.height))
-    filters = (
-        f"fps={video.fps},scale={size}:force_original_aspect_ratio=increase:flags=lanczos,"
+    shade = f"pow(clip((x-{tone.low:.1f})/{tone.high - tone.low:.1f},0,1),{tone.gamma:.3f})"
+    hardness = 0.35 * DOT_PITCH * video.width / 1080
+    # A little more than 0 to 1, so black stays free of specks and white free of holes.
+    ink = (
+        f"255*clip((clip(({shade}-0.2)/0.5,0,1)*1.2-0.1-y*{TOP / 255:.6f})*{hardness:.2f}+0.5,0,1)"
+    )
+    graph = (
+        f"[0:v]fps={video.fps},scale={size}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={size},zoompan=z='{snap}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
-        f":d=1:s={video.width}x{video.height}:fps={video.fps},"
-        "eq=contrast=1.05:saturation=1.12,setsar=1,format=yuv420p"
+        f":d=1:s={video.width}x{video.height}:fps={video.fps},fps={CLIP_FPS},format=gray[clip];"
+        f"[1:v]format=gray,tpad=stop=-1:stop_mode=clone[screen];[clip][screen]lut2=c0='{ink}',fps={video.fps},"
+        f"format=gbrp,{TO_VIDEO}"
     )
     return [
-        "-i", str(source), "-t", f"{seconds:.3f}", "-vf", filters, "-an",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(dest),
+        "-i", str(source), "-framerate", str(CLIP_FPS),
+        "-start_number", str(0 if grow else len(HOLDING)), "-i", str(screens),
+        "-filter_complex", graph, "-t", f"{seconds:.3f}", "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", *COLORS, str(dest),
     ]  # fmt: skip
 
 
-def build_gradient_args(
-    card: Path, dest: Path, seconds: float, colors: tuple[str, str], video: VideoSettings
-) -> list[str]:
-    source = (
-        f"gradients=s={video.width}x{video.height}:r={video.fps}:d={seconds:.3f}"
-        f":c0={colors[0]}:c1={colors[1]}:n=2:speed=0.02"
-    )
-    return [
-        "-f", "lavfi", "-i", source, "-i", str(card),
-        "-filter_complex", "[0:v][1:v]overlay=0:0,setsar=1,format=yuv420p",
-        "-t", f"{seconds:.3f}", "-an",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", str(dest),
-    ]  # fmt: skip
+def plan_kinds(scenes: list[Scene], can_draw: bool, can_search: bool) -> list[str]:
+    """What each scene shows, so that neighbors differ. The payoff gets a drawing if it can."""
+    turns = [turn for turn in TURNS if can_draw or turn != "drawing"]
+    turns = [turn for turn in turns if can_search or turn != "clip"]
+    kinds, count = [], 0
+    for scene in scenes:
+        kinds.append("graphic" if scene.graphic else turns[count % len(turns)])
+        count += not scene.graphic
+    if can_draw and len(kinds) > 2 and kinds[-1] in ("clip", "lines"):
+        kinds[-1] = "drawing"
+        if kinds[-2] == "drawing":
+            others = [turn for turn in turns if turn not in ("drawing", kinds[-3])]
+            kinds[-2] = (others or ["drawing"])[0]
+    return kinds
 
 
-def card_text(scene: Scene, index: int) -> str:
-    """Large text for a scene without footage: its shortest punchy sentence, if it has one.
-
-    The opening scene stays clear, because the hook card is on screen then.
-    """
-    if index == 0:
-        return ""
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", scene.text)]
-    short = [s for s in sentences if 2 <= len(s.split()) <= 8]
-    return min(short, key=len) if short else ""
+class Shot(NamedTuple):
+    path: Path
+    kind: str  # "graphic", "drawing", "clip" or "lines"
 
 
 def _simpler_queries(
@@ -242,7 +299,7 @@ def _simpler_queries(
     return answer.queries
 
 
-def gather_clips(
+def gather_shots(
     job: VideoJob,
     durations: list[float],
     style: VisualStyle,
@@ -251,8 +308,8 @@ def gather_clips(
     state: State,
     llm: JSONGenerator,
     snaps: list[list[float]] | None = None,
-) -> list[Path]:
-    """One normalized clip per scene, each exactly as long as asked. `snaps` times the zooms."""
+) -> list[Shot]:
+    """One finished clip per scene, each exactly as long as asked. `snaps` times the zooms."""
     assert job.script
     logger = for_job(log, job.id)
     scenes = job.script.lines
@@ -260,30 +317,22 @@ def gather_clips(
     folder = config.output_dir / job.id / "clips"
     folder.mkdir(parents=True, exist_ok=True)
 
-    earlier = [other for other in state.jobs if other.id != job.id and other.clips]
-    avoid = {clip for other in earlier[-RECENT_VIDEOS:] for clip in other.clips}
-    chosen: dict[int, Clip] = {}
-
-    def scene_file(index: int) -> Path:
-        return folder / f"scene_{index:02}.mp4"
-
     for index, scene in enumerate(scenes):
         if not scene.graphic:
             continue
-        colors = GRADIENTS[index % len(GRADIENTS)]
         try:
-            render_graphic(
-                scene.graphic, scene_file(index), durations[index], colors, style, font_path,
-                video, job.id,
-            )  # fmt: skip
+            plan_graphic(scene.graphic, durations[index], style, font_path)
         except AutopilotError as exc:
-            logger.warning("Graphic for scene %d failed, using footage: %s", index, exc)
+            logger.warning("Graphic for scene %d failed, so it gets a picture: %s", index, exc)
             scene.graphic = None
-    footage = [i for i, scene in enumerate(scenes) if not scene.graphic]
-
     providers = [name for name, key in PROVIDERS.items() if env(key)]
     if not providers:
         logger.warning("No stock footage key is set")
+    kinds = plan_kinds(scenes, enabled(), bool(providers))
+
+    earlier = [other for other in state.jobs if other.id != job.id and other.clips]
+    avoid = {clip for other in earlier[-RECENT_VIDEOS:] for clip in other.clips}
+    chosen: dict[int, Clip] = {}
 
     def search(queries: Iterable[tuple[int, str]]) -> None:
         """Each provider gets the scenes that the one before it had nothing for."""
@@ -302,66 +351,92 @@ def gather_clips(
                     chosen[index] = clip
                     avoid.add(clip.id)
 
-    search((i, scenes[i].broll_query) for i in footage)
-
     pictures: dict[int, Path] = {}
-    if enabled():
-        for index in [i for i in footage if i not in chosen]:
-            picture = folder / f"illustration_{index:02}.png"
-            try:
-                pictures[index] = illustrate(scenes[index].broll_query, picture, job.id)
-            except AutopilotError as exc:  # perhaps today's allowance is used up
-                logger.warning("Illustrations stopped: %s", exc)
-                break
 
-    missing = [i for i in footage if i not in chosen and i not in pictures]
-    if providers and missing:
+    def draw(index: int) -> None:
+        picture = folder / f"drawing_{index:02}.png"
+        subject = scenes[index].visual or scenes[index].broll_query
+        try:
+            pictures[index] = illustrate(subject, picture, job.id)
+        except AutopilotError as exc:  # perhaps today's allowance is used up
+            logger.warning("No drawing for scene %d: %s", index, exc)
+
+    def want(kind: str) -> list[int]:
+        done = pictures.keys() | chosen.keys()
+        return [i for i, planned in enumerate(kinds) if planned == kind and i not in done]
+
+    with ThreadPoolExecutor(DRAWERS) as pool:
+        list(pool.map(draw, want("drawing")))
+    undrawn = want("drawing")
+    search((i, scenes[i].broll_query) for i in [*want("clip"), *undrawn])
+    if providers and (missing := want("clip")):
         queries = _simpler_queries([scenes[i] for i in missing], config, llm, job.id)
         search(zip(missing, queries, strict=False))
+    if pictures and not undrawn:  # drawing works, so use it where no clip was found
+        with ThreadPoolExecutor(DRAWERS) as pool:
+            list(pool.map(draw, want("clip")))
 
-    zooms = [
-        snap_zoom(times, video.fps, opening=index == 0)
-        for index, times in enumerate(snaps or [[] for _ in scenes])
-    ]
-    paths, used = [], []
-    for index, (scene, seconds) in enumerate(zip(scenes, durations, strict=True)):
-        dest = scene_file(index)
-        paths.append(dest)
-        if scene.graphic:
-            continue
-        if picture := pictures.get(index):
-            run_ffmpeg(
-                build_motion_args(picture, dest, seconds, index % 2 == 0, video, zooms[index]),
-                job_id=job.id,
-            )
-            continue
-        clip = chosen.get(index)
-        if clip:
-            cached = config.cache_dir / "broll" / f"{clip.id}.mp4"
-            try:
-                if not cached.exists():
-                    download(clip.url, cached, what=f"Download {clip.id}", job_id=job.id)
-                run_ffmpeg(
-                    build_normalize_args(cached, dest, seconds, video, zooms[index]), job_id=job.id
-                )
-                used.append(clip.id)
-            except FFmpegError as exc:
-                logger.warning("Clip %s is unusable: %s", clip.id, exc)
-                cached.unlink(missing_ok=True)
-                clip = None
-            except AutopilotError as exc:
-                logger.warning("Clip %s could not be downloaded: %s", clip.id, exc)
-                clip = None
-        if clip is None:
-            card = text_card(
-                card_text(scene, index), folder / f"scene_{index:02}.png", style, font_path,
-                video, size=150, center_y=0.38, plate=False,
+    screens = write_screens(folder, video) if chosen else folder
+    motions = choose_motions(scenes)
+    used: list[str] = []
+    shots: list[Shot] = []
+    dot: Point | None = None  # where the last line animation left it
+
+    def use_clip(index: int, dest: Path) -> bool:
+        """Make the scene from its clip. False if it has none, or the clip can't be used."""
+        if not (clip := chosen.get(index)):
+            return False
+        cached = config.cache_dir / "broll" / f"{clip.id}.mp4"
+        zoom = snap_zoom((snaps or {index: []})[index], video.fps, opening=index == 0)
+        try:
+            if not cached.exists():
+                download(clip.url, cached, what=f"Download {clip.id}", job_id=job.id)
+            # The opening has to be there from its first frame.
+            args = build_halftone_args(
+                cached, screens, dest, durations[index], video, measure_tone(cached), zoom,
+                grow=index > 0,
             )  # fmt: skip
-            colors = GRADIENTS[index % len(GRADIENTS)]
-            run_ffmpeg(build_gradient_args(card, dest, seconds, colors, video), job_id=job.id)
-    job.clips, job.illustrations = used, len(pictures)
-    graphics = len(scenes) - len(footage)
-    logger.info("Prepared %d scenes: %d graphics, %d clips, %d illustrations",
-        len(paths), graphics, len(used), len(pictures),
-    )  # fmt: skip
-    return paths
+            run_ffmpeg(args, job_id=job.id)
+        except FFmpegError as exc:
+            logger.warning("Clip %s is unusable: %s", clip.id, exc)
+            cached.unlink(missing_ok=True)
+            return False
+        except AutopilotError as exc:
+            logger.warning("Clip %s could not be downloaded: %s", clip.id, exc)
+            return False
+        used.append(clip.id)
+        return True
+
+    def make(index: int, dest: Path) -> str:
+        """Render one scene, and return what it shows."""
+        nonlocal dot
+        scene, seconds = scenes[index], durations[index]
+        hook_until = HOOK_SECONDS - 0.15 if index == 0 else 0
+        was, dot = dot, None
+        if scene.graphic:
+            try:
+                render_graphic(scene.graphic, dest, seconds, style, font_path, video, job.id)
+                return "graphic"
+            except AutopilotError as exc:
+                logger.warning("Graphic for scene %d could not be drawn: %s", index, exc)
+                scene.graphic = None
+        if picture := pictures.get(index):
+            zooms = snaps[index] if snaps else []
+            render_drawing(picture, dest, seconds, style, video, zooms, hook_until, index, job.id)
+            return "drawing"
+        if use_clip(index, dest):
+            return "clip"
+        replays = index == len(scenes) - 1 and shots and shots[0].kind == "lines"
+        dot = render_motion(
+            motions[index], dest, seconds, style, video, was,
+            HOME if replays else None, hook_until, job.id,
+        )  # fmt: skip
+        return "lines"
+
+    for index in range(len(scenes)):
+        dest = folder / f"scene_{index:02}.mp4"
+        shots.append(Shot(dest, make(index, dest)))
+    job.clips, job.illustrations = used, sum(shot.kind == "drawing" for shot in shots)
+    shown = ", ".join(shot.kind for shot in shots)
+    logger.info("Prepared %d scenes: %s", len(shots), shown)
+    return shots

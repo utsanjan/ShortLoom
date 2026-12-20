@@ -3,8 +3,8 @@
 
 channel:
   name: "<CHANNEL NAME>"
-  niche: "AI and tech news, explained simply"
-  audience: "Indian students and people early in their careers"
+  niche: "True hacker stories, and the small mistakes behind them"
+  audience: "Curious young people, many of them in India, who use tech every day but aren't security experts"
   language: "en"
   category_id: 28            # 27 Education, 28 Science & Tech, 22 People & Blogs
 
@@ -12,27 +12,26 @@ persona:
   voice_mode: "ai"           # "ai" or "own"
   kokoro_voice: "am_michael" # any Kokoro voice id
   tone: "<e.g. blunt, funny, fast-paced>"
-  opinions:                  # used for videos made from your own ideas; news videos use the take you pick
-    - "<opinion 1>"
-    - "<opinion 2>"
+  opinions: []               # only needed if you turn stories off. Things you really think
   banned_topics: ["medical advice", "stock picks", "politics"]
 
 formats:                     # rotated. Never the same format twice in a row
-  - id: what_it_means
-    description: "Say what happened in one line, then what it changes for the viewer, then what to do about it."
-  - id: do_this_now
-    description: "Open with one thing the viewer should check or change today, explain the news behind it, then give the steps."
-  - id: hype_check
-    description: "State the big claim, then what the source really says, then what is still unknown."
-  - id: question_hook
-    description: "Open with a question viewers get wrong, reveal the answer at the end."
+  - id: the_trick
+    description: "Open with the simple object or trick that beat the system. Then who used it and why it worked, in plain words. Let the damage grow, and end on how it was stopped or what it changed."
+  - id: the_mistake
+    description: "Open with what one tiny mistake cost or saved, without saying what the mistake was. Go back to how it began, let the stakes grow, and reveal the mistake near the end."
+  - id: the_heist
+    description: "Tell it as a heist, in order: what they were after, the way in, the moment it almost worked, what went wrong, and what was left. Open with the size of what was at stake."
+  - id: the_mystery
+    description: "Open with something strange that people saw and couldn't explain. Give one clue per scene, and reveal the cause in the last two scenes."
 
-visual_styles:               # rotated too. transition: "punchy", "smooth", "fade" or "cut"
-  - { id: bold_yellow, caption_color: "#FFE600", highlight_color: "#FFFFFF", font: "Montserrat-ExtraBold", transition: "punchy" }
-  - { id: clean_white, caption_color: "#FFFFFF", highlight_color: "#00E5FF", font: "Inter-Bold", transition: "smooth" }
+visual_styles:               # everything on screen is solid black, white or accent_color
+                             # font is for captions and small text, title_font for the hook,
+                             # stamps and big numbers
+  - { id: ink, accent_color: "#19BC9C", font: "Poppins-Regular", title_font: "Anton-Regular" }
 
 schedule:
   timezone: "Asia/Kolkata"
-  publish_slots: ["12:30", "19:00"]   # local times, for videos that aren't news
+  publish_slots: ["12:30", "19:00"]   # local times
   max_videos_per_day: 2
   produce_ahead: 3                    # keep this many videos in review, approved or scheduled
