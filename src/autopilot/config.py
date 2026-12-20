@@ -142,10 +142,11 @@ class YouTubeSettings(Strict):
 
 class StorySource(Strict):
     name: str
-    type: Literal["wikipedia", "rss", "hackernews"] = "rss"
+    type: Literal["wikipedia", "justice", "rss", "hackernews"] = "rss"
     url: str = ""
     min_points: int = 0  # Hacker News only
     categories: list[str] = []  # Wikipedia only
+    searches: list[str] = []  # US Justice Department only: words in the titles
 
     @model_validator(mode="after")
     def _complete(self) -> StorySource:
@@ -153,6 +154,8 @@ class StorySource(Strict):
             raise ValueError(f"story source {self.name!r} needs a feed url")
         if self.type == "wikipedia" and not self.categories:
             raise ValueError(f"story source {self.name!r} needs at least one category")
+        if self.type == "justice" and not self.searches:
+            raise ValueError(f"story source {self.name!r} needs at least one search")
         return self
 
 

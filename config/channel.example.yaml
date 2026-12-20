@@ -3,7 +3,7 @@
 
 channel:
   name: "<CHANNEL NAME>"
-  niche: "True hacker stories, and the small mistakes behind them"
+  niche: "True stories of hackers, spies, impostors and heists, and the small tricks and mistakes behind them"
   audience: "Curious young people, many of them in India, who use tech every day but aren't security experts"
   language: "en"
   category_id: 28            # 27 Education, 28 Science & Tech, 22 People & Blogs
@@ -32,6 +32,6 @@ visual_styles:               # everything on screen is solid black, white or acc
 
 schedule:
   timezone: "Asia/Kolkata"
-  publish_slots: ["12:30", "19:00"]   # local times
-  max_videos_per_day: 2
+  publish_slots: ["19:00"]            # local times, such as ["12:30", "19:00"] for two a day
+  max_videos_per_day: 1
   produce_ahead: 3                    # keep this many videos in review, approved or scheduled

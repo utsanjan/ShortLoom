@@ -370,6 +370,8 @@ def _facts(story: Story | None) -> str:
         "- Call someone guilty only if the source says they were convicted or admitted it. "
         "Otherwise say 'allegedly' or 'investigators say'. Never name a victim, a child, or a "
         "private person who was only accused.\n"
+        "- Name a convicted person only if they are widely known. Otherwise say what they were, "
+        "such as 'a 22-year-old student'.\n"
         "- If something hasn't happened yet, say so. A planned change hasn't happened.\n"
         "- Copy names, numbers and dates exactly as the source writes them.\n"
         "- Use your own wording. Never repeat 8 or more words in a row from the source.\n"

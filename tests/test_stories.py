@@ -188,6 +188,7 @@ def test_wikipedia_offers_unseen_articles_that_hold_a_story(config, monkeypatch)
         return {"pages": [p for p in pages if p["title"] in wanted]}
 
     monkeypatch.setattr(stories, "wikipedia", answer)
+    config.settings.stories.sources = config.settings.stories.sources[:1]
     seen = {"https://en.wikipedia.org/wiki/Seen_before"}
     found = stories.collect(config.settings.stories, seen)
     offered = {i.title: i for i in found}
@@ -209,6 +210,33 @@ def test_wikipedia_article_text_leaves_out_the_end_matter(monkeypatch):
     page = web.read_page(TYPO.replace("en.", "en.m."))
     assert "Aftermath:\nOne arrest." in page.text and "Other heists" not in page.text
     assert (asked["host"], asked["titles"]) == ("en.wikipedia.org", "Bangladesh Bank robbery")
+
+
+def test_justice_offers_closed_cases_from_a_random_page(monkeypatch):
+    source = StorySource(name="US Justice Department", type="justice", searches=["hacker"])
+    url = "https://www.justice.gov/opa/pr/"
+    titles = ["Hacker Sentenced to 5 Years", "Hacker Charged", "Hacker Pleads Guilty"]
+    asked, waits = [], []
+
+    class Answer:
+        def json(self):
+            results = [
+                {"title": t, "url": f"{url}{n}", "body": "<p>x</p>"} for n, t in enumerate(titles)
+            ]
+            return {"metadata": {"resultset": {"count": "145"}}, "results": results}
+
+    def answer(*args, params, **kwargs):
+        asked.append(params["page"])
+        return Answer()
+
+    monkeypatch.setattr(stories, "request", answer)
+    monkeypatch.setattr(stories.time, "sleep", waits.append)
+    monkeypatch.setattr(stories.random, "randint", lambda low, high: high)
+    found = stories._fetch(source, {f"{url}2"})
+    assert [(i.title, i.summary, i.published) for i in found] == [(titles[0], "x", None)]
+    assert asked == [0, 2] and waits == [10]
+    with pytest.raises(ValueError, match="needs at least one search"):
+        StorySource(name="J", type="justice")
 
 
 def test_wikipedia_needs_a_category():
@@ -478,6 +506,8 @@ def test_the_first_word_of_a_graphic_is_not_taken_for_a_name(config, state, make
 
 
 def test_stories_can_go_out_soon_but_respect_the_daily_limit(config, state, make_job):
+    schedule = config.channel.schedule
+    schedule.publish_slots, schedule.max_videos_per_day = ["12:30", "19:00"], 2
     config.settings.stories.publish = "soon"
     now = datetime(2026, 12, 20, 9, 2, 30, tzinfo=UTC)
     job = make_job(JobStatus.APPROVED, topic=Topic(title="x", source="story"))

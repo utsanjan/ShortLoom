@@ -7,6 +7,7 @@ import html
 import logging
 import random
 import re
+import time
 from collections.abc import Set
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -32,7 +33,7 @@ log = logging.getLogger(__name__)
 HN_API = "https://hacker-news.firebaseio.com/v0"
 HN_STORIES = 40
 PER_SOURCE = 25
-MAX_HEADLINES = 80
+MAX_HEADLINES = 120
 SUMMARY_WORDS = 35
 # Wikipedia soon asks for a pause, so each run reads a few categories and a sample of articles.
 WIKI_CATEGORIES = 3
@@ -40,6 +41,14 @@ WIKI_ARTICLES = 40
 WIKI_AT_ONCE = 20  # the most introductions in one answer
 WIKI_WORDS = 55
 WIKI_MIN_LENGTH = 6000  # shorter articles don't hold a whole story
+JUSTICE_API = "https://www.justice.gov/api/v1/press_releases.json"  # public domain
+JUSTICE_SEARCHES = 2  # per run
+JUSTICE_PAGE = 50  # the most it gives at once
+JUSTICE_CASES = 10  # per run. Most are routine fraud, so they shouldn't crowd out the rest
+JUSTICE_WORDS = 110  # the first lines only say who was sentenced, not what they did
+JUSTICE_PAUSE = 10  # seconds between requests, which its robots.txt asks for
+# Only closed cases: they have an ending, and nobody is called guilty too early.
+CLOSED_CASE = re.compile(r"\b(sentenced|convicted|guilty|prison|imprisonment)\b", re.IGNORECASE)
 SOURCE_WORDS = 1200  # how much of the original the script writer sees
 EXCERPT_WORDS = 600
 MIN_SOURCE_WORDS = 80  # less than this is a login wall or an error page
@@ -131,6 +140,40 @@ def _wikipedia(source: StorySource, seen: Set[str]) -> list[StoryItem]:
     return items
 
 
+def _justice(source: StorySource, seen: Set[str]) -> list[StoryItem]:
+    """Closed cases from a random page of the US Justice Department's press releases."""
+
+    def get(search: str, page: int) -> dict:
+        return request(
+            "GET",
+            JUSTICE_API,
+            what=source.name,
+            attempts=2,
+            headers=HEADERS,
+            params={
+                "parameters[title]": search, "fields": "title,url,body",
+                "pagesize": JUSTICE_PAGE, "page": page,
+            },
+        ).json()  # fmt: skip
+
+    items: dict[str, StoryItem] = {}
+    searches = random.sample(source.searches, min(JUSTICE_SEARCHES, len(source.searches)))
+    for number, search in enumerate(searches):
+        if number:
+            time.sleep(JUSTICE_PAUSE)
+        found = get(search, 0)
+        last = (int(found["metadata"]["resultset"]["count"]) - 1) // JUSTICE_PAGE
+        if last > 0 and (page := random.randint(0, last)):
+            time.sleep(JUSTICE_PAUSE)
+            found = get(search, page)
+        for release in found["results"]:
+            title, url = _clean(release["title"], 40), release["url"]
+            if CLOSED_CASE.search(title) and url not in seen:
+                summary = _clean(release.get("body") or "", JUSTICE_WORDS)
+                items[url] = StoryItem(source=source.name, title=title, url=url, summary=summary)
+    return random.sample(list(items.values()), min(JUSTICE_CASES, len(items)))
+
+
 def _article_url(title: str) -> str:
     return f"https://en.{WIKIPEDIA}/wiki/{quote(title.replace(' ', '_'), safe='(),:')}"
 
@@ -139,6 +182,8 @@ def _fetch(source: StorySource, seen: Set[str] = frozenset()) -> list[StoryItem]
     try:
         if source.type == "wikipedia":
             return _wikipedia(source, seen)
+        if source.type == "justice":
+            return _justice(source, seen)
         if source.type == "hackernews":
             return _hacker_news(source)
         response = request("GET", source.url, what=source.name, attempts=2, headers=HEADERS)

@@ -28,7 +28,7 @@ stories:
   keep_days: 14              # a story you haven't answered by then is dropped
   min_interest: 7            # 0 to 10, how likely a stranger is to stop for it
   publish: "slots"           # "slots": wait for a publish slot. "soon": about 30 minutes after upload, for news
-  max_age_hours: 48          # for feeds. Wikipedia's stories don't get old
+  max_age_hours: 48          # for feeds. Wikipedia's stories and court cases don't get old
   sources:
     # Each run reads three random categories, so the choice keeps changing.
     - name: "Wikipedia"
@@ -52,8 +52,45 @@ stories:
         - "Cyberattack gangs"
         - "Cyberattacks on the energy sector"
         - "Hacker groups"
-    # For fresh hacks as well, add a feed:
-    # - { name: "BleepingComputer", type: rss, url: "https://www.bleepingcomputer.com/feed/" }
+        - "Hacktivists"
+        - "Darknet markets"
+        - "Computer viruses"
+        - "Cyberwarfare"
+        - "Cybercrime"
+    # Other tricks that fooled everyone. A list of its own, so every run offers hackers too.
+    - name: "Wikipedia"
+      type: wikipedia
+      categories:
+        - "Impostors"
+        - "Espionage scandals and incidents"
+        - "Double agents"
+        - "Cold War spies"
+        - "Soviet spies"
+        - "Bank robberies"
+        - "Robberies in the United States"
+        - "Jewel theft"
+        - "Art crime"
+        - "Art forgers"
+        - "Forgers"
+        - "Counterfeiters"
+        - "Confidence tricks"
+        - "Fraudsters"
+        - "American fraudsters"
+        - "Internet hoaxes"
+        - "Hoaxes in the United States"
+        - "Hoaxes in the United Kingdom"
+        - "Prison escapes"
+        - "Financial scandals"
+        - "Corporate scandals"
+        - "Software bugs"
+    # Closed US court cases since 2009, in the public domain. Each run searches the titles for two
+    # of these, and only takes cases that ended in a guilty plea or a sentence.
+    - name: "US Justice Department"
+      type: justice
+      searches: ["hacker", "hacking", "ransomware", "SIM swap", "botnet", "computer intrusion", "malware", "phishing", "cyber"]
+    # Fresh hacks, every day. The facts come from the original source, not from this site.
+    - { name: "The Hacker News", type: rss, url: "https://feeds.feedburner.com/TheHackersNews" }
+    # Another one you could add:
     # - { name: "Hacker News", type: hackernews, min_points: 50 }
   # Never read automatically, because their terms rule out commercial or AI use.
   avoid_domains: ["arstechnica.com", "wired.com", "theverge.com", "theregister.com", "nytimes.com"]

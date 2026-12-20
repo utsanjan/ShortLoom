@@ -20,7 +20,7 @@ then waits for your one-tap Telegram approval before posting.
 
 It's set up for true hacker stories, and the small mistakes behind them:
 
-1. Twice a day, it reads Wikipedia articles about hacks, heists and scams, and picks the stories a stranger would stop for.
+1. Twice a day, it reads the latest hacking news, plus Wikipedia articles and closed US court cases about hacks, spies, heists and scams, and picks the stories a stranger would stop for.
 2. It sends you each story with three possible takes. You tap one, or reply with your own.
 3. It writes the narration, edits it, and checks it against the article sentence by sentence. Anything it can't confirm is fixed, or pointed out to you.
 4. It plans a picture for every line: ink drawings, stock footage, animated numbers, dates and quotes, and chalk line animations.
@@ -58,7 +58,7 @@ cp -n config/channel.example.yaml config/channel.yaml
 
 Open `config/channel.yaml` and replace every `<...>` placeholder. Git ignores this file, so it stays off GitHub. Each story uses the take you pick for it, so you can leave `opinions` empty unless you turn stories off.
 
-The stories come from the Wikipedia categories under `stories` in `config/settings.yaml`. Change them to cover another subject, such as shipwrecks or art thefts, and adjust the niche and formats in `config/channel.yaml` to match. You can also add news feeds there. With `enabled: false`, the channel makes up its own topics.
+The stories come from Wikipedia categories, closed US court cases and a news feed, all listed under `stories` in `config/settings.yaml`. Change them to cover another subject, such as shipwrecks or art thefts, and adjust the niche and formats in `config/channel.yaml` to match. You can also add more news feeds there. With `enabled: false`, the channel makes up its own topics.
 
 To change the color, set `accent_color` in `config/channel.yaml`. Everything else on screen stays black and white. For calmer videos, turn off `sound_effects` or lower `voice_speed` in `config/settings.yaml`.
 
@@ -166,6 +166,8 @@ Send links in the order you were sent the videos, because each link goes to the 
 ## Where the stories come from
 
 Facts are free for anyone to retell, but Wikipedia's wording is licensed ([CC BY-SA](https://en.wikipedia.org/wiki/Wikipedia:Reusing_Wikipedia_content)). So ShortLoom takes only the facts, rejects scripts that copy the wording, and names its source on screen and in the description. It asks for a few articles at a time, and waits when Wikipedia asks it to.
+
+Press releases of the US Justice Department are [in the public domain](https://www.justice.gov/legalpolicies). ShortLoom only uses cases that ended in a guilty plea or a sentence, and waits 10 seconds between requests, as the site asks.
 
 If you add news feeds, it uses them to find stories and takes the facts from the original source. It never uses their images. Sites under `avoid_domains` are never read automatically, because their terms rule out commercial or AI use. Read the terms of the sites you do use before you monetize the channel.
 
