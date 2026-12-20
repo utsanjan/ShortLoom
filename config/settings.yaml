@@ -1,5 +1,11 @@
-video: { width: 1080, height: 1920, fps: 30, crf: 21, preset: "veryfast", max_seconds: 60, min_seconds: 25 }
-audio: { music_volume_db: -20, duck_under_voice: true, loudnorm_target: -14 }
+video: { width: 1080, height: 1920, fps: 30, crf: 21, preset: "veryfast", max_seconds: 45, min_seconds: 20 }  # short videos get watched to the end
+audio:
+  voice_speed: 1.1           # the AI voice; 1.0 is its normal pace
+  sound_effects: true        # whooshes, pops and a riser before the payoff
+  effects_volume_db: -14
+  music_volume_db: -20
+  duck_under_voice: true
+  loudnorm_target: -14
 llm:
   # Checked against the providers' docs in December 2026. `autopilot check` reports a retired model.
   primary: { provider: gemini, model: "gemini-3.8-flash" }

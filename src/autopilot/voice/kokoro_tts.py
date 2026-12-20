@@ -18,7 +18,7 @@ from autopilot.voice.base import VoiceTrack
 
 log = logging.getLogger(__name__)
 
-SCENE_PAUSE = 0.25
+SCENE_PAUSE = 0.1
 RELEASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 FILES = {
     "kokoro-v1.0.int8.onnx": "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
@@ -38,8 +38,9 @@ def speakable(text: str) -> str:
 
 
 class KokoroVoice:
-    def __init__(self, voice: str, cache_dir: Path):
+    def __init__(self, voice: str, cache_dir: Path, speed: float = 1.0):
         self.voice = voice
+        self.speed = speed
         self.model_dir = cache_dir / "models" / "kokoro"
 
     def ensure_models(self) -> None:
@@ -71,7 +72,7 @@ class KokoroVoice:
         pieces: list[np.ndarray] = []
         rate = 24000
         for text in filter(None, map(speakable, segments)):
-            audio, rate = self._engine.create(text, voice=self.voice, lang=lang)
+            audio, rate = self._engine.create(text, voice=self.voice, speed=self.speed, lang=lang)
             pieces += [audio, np.zeros(int(rate * SCENE_PAUSE), dtype=audio.dtype)]
         if not pieces:
             raise AutopilotError("The script has nothing to say")

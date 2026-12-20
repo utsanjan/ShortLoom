@@ -132,14 +132,17 @@ def test_valid_script_passes():
     ("changes", "expected"),
     [
         ({"hook": "one two three four five six seven eight nine"}, "hook has 9"),
-        ({"lines": SCRIPT["lines"][:3], "take_line": 0}, "3 scenes"),
+        ({"lines": SCRIPT["lines"][:5]}, "5 scenes"),
         ({"take_source": "Something else entirely"}, "copied exactly"),
         ({"take_line": 0}, "does not express the take"),
         ({"take_line": 9}, "not a valid scene"),
         ({"cta": "Like and subscribe for more."}, "likes or subscriptions"),
         ({"cta": "Studies show this works."}, "unsupported claim"),
         ({"cta": "As a doctor, I approve."}, "professional persona"),
-        ({"cta": "word " * 80}, "it needs 90 to 150"),
+        ({"cta": "word " * 80}, "it needs 75 to 120"),
+        ({"cta": "word " * 15}, "cta has 15 words"),
+        ({"cta": "Stay tuned for part two."}, "filler 'Stay tuned'"),
+        ({"lines": [{"text": "word " * 19, "broll_query": "desk"}] * 6}, "split it"),
     ],
 )
 def test_bad_scripts_are_rejected(changes, expected):
@@ -162,6 +165,37 @@ def test_my_idea_counts_as_a_take(config, state, make_job, provider, llm):
     )
     assert write_script(job, config, state, llm).word_count >= 90
     assert "- copying lists is confusing" in provider.prompts[0]
+
+
+def test_the_draft_is_edited_once_and_kept_if_the_edit_fails(config, state, make_job):
+    edited = {**copy.deepcopy(SCRIPT), "hook": "Sharper hook"}
+    job = make_job(JobStatus.IDEA, script=None)
+    provider = FakeProvider(ScriptDraft=[SCRIPT, edited])
+    assert write_script(job, config, state, LLMClient([provider])).hook == "Sharper hook"
+    assert "strict editor" in provider.prompts[1] and SCRIPT["hook"] in provider.prompts[1]
+    assert "strict editor" not in provider.prompts[0]
+    provider = FakeProvider(ScriptDraft=[SCRIPT, ProviderError("down")])
+    assert write_script(job, config, state, LLMClient([provider])).hook == SCRIPT["hook"]
+
+
+def test_past_retention_reaches_the_prompt(config, state, make_job, llm, provider):
+    videos = []
+    for number in range(6):
+        job = make_job(JobStatus.PUBLISHED)
+        job.script.lines[0].text = f"Opening {number}. More."
+        videos.append(
+            VideoStats(job_id=job.id, video_id=str(number), title="t", format_id="f",
+                       views=50, avg_view_pct=40 + 10 * number)
+        )  # fmt: skip
+    new = make_job(JobStatus.IDEA, script=None)
+    state.performance = Performance(videos=videos[:5])
+    write_script(new, config, state, llm)
+    assert "Best openings" not in provider.prompts[0]  # too few to learn from
+    state.performance = Performance(videos=videos)
+    provider.prompts.clear()
+    write_script(new, config, state, llm)
+    assert "Best openings:\n- 90% watched: Opening 5.\n" in provider.prompts[0]
+    assert "- 40% watched: Opening 0." in provider.prompts[0]
 
 
 def test_formats_and_styles_rotate(config, state, make_job):

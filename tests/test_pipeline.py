@@ -58,7 +58,10 @@ def test_produce_fills_the_queue_two_at_a_time(make_pipeline, state, bot):
     assert len(jobs) == 3 and len(bot.videos) == 3
     assert len({job.topic.title for job in jobs}) == 3
     assert len({job.format_id for job in jobs}) == 3
-    assert all(job.telegram_message_id == 99 and job.cuts[-1] == 40.4 for job in jobs)
+    assert all(
+        job.telegram_message_id == 99 and job.cuts[-1] == pytest.approx(40.15, abs=0.02)
+        for job in jobs
+    )
 
 
 def test_scheduled_videos_count_as_queued(make_pipeline, make_job):
@@ -101,13 +104,9 @@ def test_regenerate_changes_the_format(make_pipeline, state, make_job):
 
 
 def test_voice_length_is_corrected(make_pipeline):
-    shorter = {
-        **SCRIPT,
-        "lines": [SCRIPT["lines"][i] for i in (0, 1, 2, 4)],
-        "take_line": 3,
-        "cta": "Check yours.",
-    }
-    provider = FakeProvider(ScriptDraft=[SCRIPT, shorter])
+    lines = [{**line, "text": line["text"].split(". ")[0][:60]} for line in SCRIPT["lines"]]
+    shorter = {**SCRIPT, "lines": lines, "cta": "Check yours."}
+    provider = FakeProvider(ScriptDraft=[SCRIPT, SCRIPT, shorter])  # draft, edit, resize
     pipeline = make_pipeline(FakeVoice(80, 40), LLMClient([provider]))
     job = pipeline.produce("voice", 1)[0]
     assert job.status == JobStatus.VOICED and job.script.cta == "Check yours."

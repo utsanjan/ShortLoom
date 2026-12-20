@@ -10,6 +10,7 @@ from difflib import SequenceMatcher
 from pydantic import BaseModel
 
 from autopilot.config import Config
+from autopilot.errors import AutopilotError
 from autopilot.facts import (
     all_numbers_known,
     copied_phrase,
@@ -18,16 +19,20 @@ from autopilot.facts import (
     unsupported_numbers,
 )
 from autopilot.llm.base import JSONGenerator, bullets, load_prompt
-from autopilot.models import Graphic, NewsStory, Scene, Script, VideoJob
+from autopilot.models import Graphic, NewsStory, Scene, Script, VideoJob, VideoStats
 from autopilot.state import State
 from autopilot.utils.logging import for_job
 from autopilot.utils.similarity import content_tokens
 
 log = logging.getLogger(__name__)
 
-MIN_WORDS, MAX_WORDS = 90, 150
-WORDS_PER_SECOND = 2.7
+MIN_WORDS, MAX_WORDS = 75, 120
+MIN_SCENES, MAX_SCENES = 6, 12
+SCENE_WORDS = 18  # about 5 seconds. Longer scenes leave one picture up for too long
+CTA_WORDS = 14
+WORDS_PER_SECOND = 3.0
 RECENT_CTAS = 5
+MIN_FOR_LESSONS = 6  # published videos with views, before their numbers mean much
 
 UNVERIFIABLE = re.compile(
     r"\b(studies|research|science|experts?|scientists) (show|prove|say|suggest)s?\b"
@@ -41,6 +46,12 @@ FAKE_EXPERT = re.compile(
 )
 BEGGING = re.compile(
     r"\b(like (and|&) subscribe|smash (that|the)|hit (that|the) (like|bell))", re.I
+)
+FILLER = re.compile(
+    r"\b(in this (video|short)|let'?s (dive|jump|get) (in|into|started)|stay tuned|without further"
+    r" ado|you won'?t believe|wait (for|till|until) (it|the end)|watch (till|until) the end"
+    r"|here'?s the thing|buckle up|game[- ]changer|hey (guys|everyone)|welcome (back|to))\b",
+    re.IGNORECASE,
 )
 
 
@@ -114,15 +125,21 @@ def script_problems(
         problems.append(f"the script has {total} words; it needs {low} to {high}")
     if not 1 <= _words(draft.hook) <= 8:
         problems.append(f"hook has {_words(draft.hook)} words; the limit is 8")
-    if not 4 <= len(draft.lines) <= 8:
-        problems.append(f"there are {len(draft.lines)} scenes; it needs 4 to 8")
-    if not draft.cta.strip():
-        problems.append("cta is empty")
+    if not MIN_SCENES <= len(draft.lines) <= MAX_SCENES:
+        problems.append(
+            f"there are {len(draft.lines)} scenes; it needs {MIN_SCENES} to {MAX_SCENES}"
+        )
+    if not 1 <= _words(draft.cta) <= CTA_WORDS:
+        problems.append(f"cta has {_words(draft.cta)} words; it needs 1 to {CTA_WORDS}")
     if draft.lines and (count := _words(_first_sentence(draft.lines[0].text))) > 12:
         problems.append(f"the first spoken sentence has {count} words; the limit is 12")
     for index, line in enumerate(draft.lines):
         if not line.text.strip():
             problems.append(f"scene {index} has no text")
+        if (count := _words(line.text)) > SCENE_WORDS:
+            problems.append(
+                f"scene {index} has {count} words; split it, the limit is {SCENE_WORDS}"
+            )
         if not 1 <= _words(line.broll_query) <= 5:
             problems.append(f"scene {index}: broll_query must be 2 to 4 words")
         if line.label and _words(line.label) > 4:
@@ -132,6 +149,8 @@ def script_problems(
         problems.append(f"remove the unsupported claim {match.group(0)!r}")
     if match := FAKE_EXPERT.search(everything):
         problems.append(f"remove the professional persona {match.group(0)!r}")
+    if match := FILLER.search(everything):
+        problems.append(f"remove the filler {match.group(0)!r}")
     if BEGGING.search(everything):
         problems.append("don't ask for likes or subscriptions")
     if draft.cta.strip().lower() in {cta.strip().lower() for cta in recent_ctas}:
@@ -270,6 +289,26 @@ def _takes(job: VideoJob, config: Config, state: State) -> list[str]:
     return own_idea + config.channel.persona.opinions
 
 
+def _lessons(state: State) -> str:
+    """How well past openings held viewers, so the next one can do better."""
+    jobs = {job.id: job for job in state.jobs if job.script}
+    seen = [v for v in state.performance.videos if v.views and v.job_id in jobs]
+    if len(seen) < MIN_FOR_LESSONS:
+        return ""
+    seen.sort(key=lambda v: -v.avg_view_pct)
+
+    def line(video: VideoStats) -> str:
+        script = jobs[video.job_id].script
+        assert script
+        return f"{video.avg_view_pct:.0f}% watched: {_first_sentence(script.lines[0].text)}"
+
+    return (
+        "How past videos on this channel did. Learn from what held viewers, but don't copy it.\n"
+        f"Best openings:\n{bullets([line(v) for v in seen[:3]])}\n"
+        f"Weakest openings:\n{bullets([line(v) for v in seen[-3:]])}"
+    )
+
+
 def write_script(
     job: VideoJob,
     config: Config,
@@ -277,7 +316,9 @@ def write_script(
     llm: JSONGenerator,
     word_range: tuple[int, int] = (MIN_WORDS, MAX_WORDS),
     extra: str = "",
+    edit: bool = True,
 ) -> Script:
+    """Draft the script, then have it edited once to hold viewers better."""
     channel, persona = config.channel.channel, config.channel.persona
     video_format = next(f for f in config.channel.formats if f.id == job.format_id)
     takes = _takes(job, config, state)
@@ -298,6 +339,7 @@ def write_script(
         max_words=word_range[1],
         takes=bullets(takes),
         recent_ctas=bullets(recent),
+        lessons=_lessons(state),
         facts=_facts(story),
         extra=extra,
     )
@@ -307,6 +349,14 @@ def write_script(
         return problems + (news_problems(draft, story) if story else [])
 
     draft = llm.generate_json(prompt, ScriptDraft, check=check, job_id=job.id)
+    if edit:
+        notes = load_prompt(config.root, "script_edit", draft=draft.model_dump_json(indent=1))
+        try:
+            draft = llm.generate_json(
+                f"{prompt}\n\n{notes}", ScriptDraft, check=check, job_id=job.id
+            )
+        except AutopilotError as exc:
+            for_job(log, job.id).warning("Keeping the first draft: %s", exc)
     graphics = usable_graphics(draft, story, job.id)
     return Script(
         hook=draft.hook.strip(),
@@ -340,4 +390,4 @@ def resize_script(
         f"{verb} this existing script to about {target} words. Keep its idea and order.\n"
         f"{job.script.full_text}"
     )
-    return write_script(job, config, state, llm, word_range, extra)
+    return write_script(job, config, state, llm, word_range, extra, edit=False)

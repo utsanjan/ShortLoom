@@ -25,7 +25,10 @@ It's set up for AI and tech news:
 3. It sends you the story with three possible takes. You tap one, or reply with your own.
 4. It writes the script from the original source, and checks every number against it.
 5. It makes the video: animated graphics for key numbers, changes, dates and quotes, and stock footage for the rest. If no clip fits, it draws an illustration.
-6. You get the finished video to approve.
+6. It edits for pace: a new picture every few seconds, zooms that land on spoken words, animated transitions, sound effects, and an ending that leads back into the opening.
+7. You get the finished video to approve.
+
+Once enough videos are out, your own watch-time numbers guide the next scripts: the writer sees which openings held viewers and which lost them.
 
 Setup takes under an hour. Everything used here has a free tier.
 
@@ -56,6 +59,8 @@ cp -n config/channel.example.yaml config/channel.yaml
 Open `config/channel.yaml` and replace every `<...>` placeholder. Git ignores this file, so it stays off GitHub. News videos use the take you pick for each story. The opinions in this file are for videos made from your own ideas, so write things you really think.
 
 News sources are listed under `news` in `config/settings.yaml`. To make evergreen videos instead, set `enabled: false` there.
+
+For calmer videos, set a style's `transition` to `smooth`, `fade` or `cut` in `config/channel.yaml`, or turn off `sound_effects` or lower `voice_speed` in `config/settings.yaml`.
 
 ## 3. Get the keys
 

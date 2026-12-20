@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from autopilot.cards import text_card
 from autopilot.config import Config, VideoSettings, VisualStyle, env
+from autopilot.effects import ZOOM, snap_zoom
 from autopilot.errors import AutopilotError
 from autopilot.graphics import render_graphic
 from autopilot.illustrate import build_motion_args, enabled, illustrate
@@ -175,12 +176,16 @@ def find_clip(
 
 
 def build_normalize_args(
-    source: Path, dest: Path, seconds: float, video: VideoSettings
+    source: Path, dest: Path, seconds: float, video: VideoSettings, snap: str = "1"
 ) -> list[str]:
-    size = f"{video.width}:{video.height}"
+    """Fill the frame, add the snap zooms, and lift the color a little."""
+    # Scaled for the closest zoom, so zooming in doesn't blur.
+    size = ":".join(str(round(side * (1 + ZOOM) / 2) * 2) for side in (video.width, video.height))
     filters = (
-        f"scale={size}:force_original_aspect_ratio=increase:flags=lanczos,"
-        f"crop={size},fps={video.fps},setsar=1,format=yuv420p"
+        f"fps={video.fps},scale={size}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={size},zoompan=z='{snap}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
+        f":d=1:s={video.width}x{video.height}:fps={video.fps},"
+        "eq=contrast=1.05:saturation=1.12,setsar=1,format=yuv420p"
     )
     return [
         "-i", str(source), "-t", f"{seconds:.3f}", "-vf", filters, "-an",
@@ -245,8 +250,9 @@ def gather_clips(
     config: Config,
     state: State,
     llm: JSONGenerator,
+    snaps: list[list[float]] | None = None,
 ) -> list[Path]:
-    """One normalized clip per scene, each exactly as long as asked."""
+    """One normalized clip per scene, each exactly as long as asked. `snaps` times the zooms."""
     assert job.script
     logger = for_job(log, job.id)
     scenes = job.script.lines
@@ -313,6 +319,10 @@ def gather_clips(
         queries = _simpler_queries([scenes[i] for i in missing], config, llm, job.id)
         search(zip(missing, queries, strict=False))
 
+    zooms = [
+        snap_zoom(times, video.fps, opening=index == 0)
+        for index, times in enumerate(snaps or [[] for _ in scenes])
+    ]
     paths, used = [], []
     for index, (scene, seconds) in enumerate(zip(scenes, durations, strict=True)):
         dest = scene_file(index)
@@ -321,7 +331,8 @@ def gather_clips(
             continue
         if picture := pictures.get(index):
             run_ffmpeg(
-                build_motion_args(picture, dest, seconds, index % 2 == 0, video), job_id=job.id
+                build_motion_args(picture, dest, seconds, index % 2 == 0, video, zooms[index]),
+                job_id=job.id,
             )
             continue
         clip = chosen.get(index)
@@ -330,7 +341,9 @@ def gather_clips(
             try:
                 if not cached.exists():
                     download(clip.url, cached, what=f"Download {clip.id}", job_id=job.id)
-                run_ffmpeg(build_normalize_args(cached, dest, seconds, video), job_id=job.id)
+                run_ffmpeg(
+                    build_normalize_args(cached, dest, seconds, video, zooms[index]), job_id=job.id
+                )
                 used.append(clip.id)
             except FFmpegError as exc:
                 logger.warning("Clip %s is unusable: %s", clip.id, exc)

@@ -68,15 +68,23 @@ def illustrate(subject: str, dest: Path, job_id: str | None = None) -> Path:
 
 
 def build_motion_args(
-    picture: Path, dest: Path, seconds: float, zoom_in: bool, video: VideoSettings
+    picture: Path,
+    dest: Path,
+    seconds: float,
+    zoom_in: bool,
+    video: VideoSettings,
+    snap: str = "1",
 ) -> list[str]:
-    """A slow zoom. It works at twice the size, because zoompan moves in whole pixels."""
+    """A slow zoom, times any snap zooms.
+
+    It works at twice the size, because zoompan moves in whole pixels.
+    """
     frames = max(round(seconds * video.fps), 1)
     size = f"{video.width * 2}:{video.height * 2}"
     progress = f"on/{frames}" if zoom_in else f"(1-on/{frames})"
     graph = (
         f"scale={size}:force_original_aspect_ratio=increase:flags=lanczos,crop={size},"
-        f"zoompan=z='1+{ZOOM}*{progress}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
+        f"zoompan=z='(1+{ZOOM}*{progress})*({snap})':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2'"
         f":d={frames}:s={video.width}x{video.height}:fps={video.fps},setsar=1,format=yuv420p"
     )
     return [

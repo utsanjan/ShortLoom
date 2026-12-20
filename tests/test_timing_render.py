@@ -18,6 +18,7 @@ from autopilot.captions import (
     chunk_words,
 )
 from autopilot.config import AudioSettings, VideoSettings
+from autopilot.effects import CUT, Transition
 from autopilot.errors import ProviderError
 from autopilot.models import JobStatus, Scene, Word
 from autopilot.render import (
@@ -286,7 +287,7 @@ def plan(**changes) -> RenderPlan:
     values = {
         "clips": [Path("a.mp4"), Path("b.mp4"), Path("c.mp4")],
         "cuts": [0, 3, 7, 10],
-        "crossfade": 0.0,
+        "transitions": [CUT, CUT],
         "hook_card": Path("hook.png"),
         "captions": Path("captions.ass"),
         "fonts_dir": Path("fonts"),
@@ -303,7 +304,7 @@ def graph(args: list[str]) -> str:
 
 def test_render_command_with_cuts_and_no_music():
     args = build_render_args(plan())
-    assert "concat=n=3" in graph(args) and "xfade" not in graph(args)
+    assert graph(args).count("transition=fade:duration=0.0333") == 2
     assert "sidechaincompress" not in graph(args)
     assert "loudnorm=I=-14" in graph(args)
     assert args[args.index("-t", args.index("[a]")) + 1] == "10.000"
@@ -311,9 +312,16 @@ def test_render_command_with_cuts_and_no_music():
 
 
 def test_render_command_with_fades_music_and_logo():
-    args = build_render_args(plan(crossfade=0.15, music=Path("m.mp3"), watermark=Path("logo.png")))
+    args = build_render_args(
+        plan(
+            transitions=[Transition("slideup", 6), CUT], music=Path("m.mp3"),
+            watermark=Path("logo.png"), effects=Path("fx.wav"),
+        )
+    )  # fmt: skip
     text = graph(args)
-    assert "offset=3.000[x1]" in text and "offset=7.000[x2]" in text
+    assert "xfade=transition=slideup:duration=0.2000:offset=3.000[x1]" in text
+    assert "[7:a]" in text and "[say][low][effects]amix=inputs=3" in text
+    assert "offset=7.000[x2]" in text
     assert "[5:a]" in text and "volume=-20" in text and "sidechaincompress" in text
     assert "[6:v]" in text
     no_duck = plan(music=Path("m.mp3"), audio=AudioSettings(duck_under_voice=False))
@@ -321,9 +329,8 @@ def test_render_command_with_fades_music_and_logo():
 
 
 def test_crossfades_do_not_change_the_length():
-    lengths = clip_durations([0, 3, 7, 10], 0.15)
-    assert lengths == [3.15, 4.15, 3]
-    assert sum(lengths) - 2 * 0.15 == pytest.approx(10)
+    lengths = clip_durations([0, 3, 7, 10], [Transition("slideup", 6), CUT], 30)
+    assert lengths == pytest.approx([3.2, 4 + 1 / 30, 3])
 
 
 def test_shrink_stays_under_the_limit():

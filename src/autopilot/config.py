@@ -49,7 +49,7 @@ class VisualStyle(Strict):
     caption_color: str = Field(pattern=HEX_COLOR)
     highlight_color: str = Field(pattern=HEX_COLOR)
     font: str
-    transition: Literal["cut", "fade"] = "cut"
+    transition: Literal["punchy", "smooth", "fade", "cut"] = "punchy"
 
 
 class Schedule(Strict):
@@ -90,11 +90,14 @@ class VideoSettings(Strict):
     fps: int = 30
     crf: int = 21
     preset: str = "veryfast"
-    max_seconds: float = 60
-    min_seconds: float = 25
+    max_seconds: float = 45
+    min_seconds: float = 20
 
 
 class AudioSettings(Strict):
+    voice_speed: float = Field(1.1, ge=0.8, le=1.3)  # AI voice only
+    sound_effects: bool = True
+    effects_volume_db: float = -14
     music_volume_db: float = -20
     duck_under_voice: bool = True
     loudnorm_target: float = -14

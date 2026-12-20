@@ -25,6 +25,7 @@ LABEL_Y = 0.20
 CREDIT_SIZE = 40
 CREDIT_Y = 0.12
 ACTIVE_SCALE = 112
+POP_FROM, POP_MS = 78, 90  # each new caption grows from this size, in percent
 SIDE_MARGIN = 70
 
 
@@ -102,6 +103,7 @@ def caption_events(
     measure: Measure,
     max_width: float,
     ass_size: float = FONT_SIZE,
+    primary: str = "&H00FFFFFF",
 ) -> list[tuple[float, float, str]]:
     """One event per spoken word: the whole chunk, with that word highlighted."""
     events = []
@@ -117,7 +119,14 @@ def caption_events(
             parts = []
             for position, other in enumerate(chunk):
                 text = ass_text(other.word)
-                if position == index:
+                if index == 0:
+                    color, size = (highlight, ACTIVE_SCALE) if position == 0 else (primary, 100)
+                    small = round(size * POP_FROM / 100)
+                    text = (
+                        f"{{\\c{color}&\\fscx{small}\\fscy{small}"
+                        f"\\t(0,{POP_MS},\\fscx{size}\\fscy{size})}}{text}"
+                    )
+                elif position == index:
                     text = (
                         f"{{\\c{highlight}&\\fscx{ACTIVE_SCALE}\\fscy{ACTIVE_SCALE}}}"
                         f"{text}{{\\r}}{shrink}"
@@ -176,7 +185,7 @@ def build_ass(
     measure = caption_font.getlength
     chunks = chunk_words(words, measure, max_width)
     for start, end, text in caption_events(
-        chunks, cuts[-1], highlight, measure, max_width, FONT_SIZE * ratio
+        chunks, cuts[-1], highlight, measure, max_width, FONT_SIZE * ratio, primary
     ):
         position = f"{{\\pos({center},{round(video.height * CAPTION_Y)})}}"
         lines.append(

@@ -12,12 +12,12 @@ from autopilot.broll import gather_clips
 from autopilot.captions import build_ass
 from autopilot.cards import text_card
 from autopilot.config import Config, VisualStyle, env
+from autopilot.effects import plan_sounds, plan_transitions, snap_times, write_sounds
 from autopilot.errors import AutopilotError
 from autopilot.llm.base import JSONGenerator
 from autopilot.metadata import write_metadata
 from autopilot.models import JobStatus, NewsStory, VideoJob, now_utc
 from autopilot.render import (
-    CROSSFADE,
     HOOK_SECONDS,
     MUSIC_TYPES,
     TAIL,
@@ -329,10 +329,20 @@ class Pipeline:
         font = fonts / f"{style.font}.ttf"
         if not font.exists():
             raise AutopilotError(f"Font not found: {font}")
-        crossfade = CROSSFADE if style.transition == "fade" else 0.0
+        video, scenes = config.settings.video, job.script.lines
+        transitions = plan_transitions(scenes, style.transition, job.id)
+        snaps = [
+            snap_times(job.words, start, end)
+            for start, end in zip(job.cuts, job.cuts[1:], strict=False)
+        ]
         clips = gather_clips(
-            job, clip_durations(job.cuts, crossfade), style, font, config, self.state, self.llm
-        )
+            job, clip_durations(job.cuts, transitions, video.fps), style, font, config,
+            self.state, self.llm, snaps,
+        )  # fmt: skip
+        effects = None
+        if config.settings.audio.sound_effects:
+            sounds = plan_sounds(scenes, job.cuts, transitions)
+            effects = write_sounds(sounds, job.cuts[-1], folder / "effects.wav")
         captions = folder / "captions.ass"
         captions.write_text(
             build_ass(
@@ -349,7 +359,7 @@ class Pipeline:
             RenderPlan(
                 clips=clips,
                 cuts=job.cuts,
-                crossfade=crossfade,
+                transitions=transitions,
                 hook_card=hook,
                 captions=captions,
                 fonts_dir=fonts,
@@ -358,6 +368,7 @@ class Pipeline:
                 video=config.settings.video,
                 audio=config.settings.audio,
                 music=music,
+                effects=effects,
                 watermark=logos[0] if logos else None,
             ),
             job.id,

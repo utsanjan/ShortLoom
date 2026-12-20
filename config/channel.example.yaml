@@ -27,9 +27,9 @@ formats:                     # rotated. Never the same format twice in a row
   - id: question_hook
     description: "Open with a question viewers get wrong, reveal the answer at the end."
 
-visual_styles:               # rotated too. transition: "cut" or "fade"
-  - { id: bold_yellow, caption_color: "#FFE600", highlight_color: "#FFFFFF", font: "Montserrat-ExtraBold", transition: "cut" }
-  - { id: clean_white, caption_color: "#FFFFFF", highlight_color: "#00E5FF", font: "Inter-Bold", transition: "fade" }
+visual_styles:               # rotated too. transition: "punchy", "smooth", "fade" or "cut"
+  - { id: bold_yellow, caption_color: "#FFE600", highlight_color: "#FFFFFF", font: "Montserrat-ExtraBold", transition: "punchy" }
+  - { id: clean_white, caption_color: "#FFFFFF", highlight_color: "#00E5FF", font: "Inter-Bold", transition: "smooth" }
 
 schedule:
   timezone: "Asia/Kolkata"

@@ -42,7 +42,9 @@ def _pipeline(config: cfg.Config, state: State, dry_run: bool) -> Pipeline:
         config,
         state,
         build_client(config.settings.llm),
-        KokoroVoice(config.channel.persona.kokoro_voice, config.cache_dir),
+        KokoroVoice(
+            config.channel.persona.kokoro_voice, config.cache_dir, config.settings.audio.voice_speed
+        ),
         _telegram(dry_run),
     )
 

@@ -6,12 +6,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from autopilot.config import AudioSettings, VideoSettings
+from autopilot.effects import Transition
 from autopilot.utils.ffmpeg import escape_filter_path, run_ffmpeg
 
-HOOK_SECONDS = 1.5
+HOOK_SECONDS = 1.8
 THUMBNAIL_AT = 0.8
-TAIL = 0.4  # picture after the last spoken word
-CROSSFADE = 0.15
+TAIL = 0.15  # picture after the last spoken word. Short, so the replay starts without a gap
+MUSIC_FADE = 0.2
 MUSIC_TYPES = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"}
 
 
@@ -30,17 +31,18 @@ def frame_align(cuts: list[float], fps: int) -> list[float]:
     return [round(cut * fps) / fps for cut in cuts]
 
 
-def clip_durations(cuts: list[float], crossfade: float) -> list[float]:
-    """Scene lengths. With a crossfade, each clip but the last needs some overlap."""
+def clip_durations(cuts: list[float], transitions: list[Transition], fps: int) -> list[float]:
+    """Scene lengths. Each clip but the last also covers the transition into the next one."""
     lengths = [end - start for start, end in zip(cuts, cuts[1:], strict=False)]
-    return [*(length + crossfade for length in lengths[:-1]), lengths[-1]]
+    overlaps = [*(transition.frames / fps for transition in transitions), 0.0]
+    return [length + overlap for length, overlap in zip(lengths, overlaps, strict=True)]
 
 
 @dataclass
 class RenderPlan:
     clips: list[Path]
     cuts: list[float]  # scene boundaries, from 0 to the total length
-    crossfade: float  # 0 for hard cuts
+    transitions: list[Transition]  # one fewer than the clips
     hook_card: Path
     captions: Path
     fonts_dir: Path
@@ -49,6 +51,7 @@ class RenderPlan:
     video: VideoSettings
     audio: AudioSettings = field(default_factory=AudioSettings)
     music: Path | None = None
+    effects: Path | None = None
     watermark: Path | None = None
 
     @property
@@ -63,20 +66,17 @@ def _video_filters(plan: RenderPlan, hook_input: int, watermark_input: int | Non
         f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS,fps={video.fps},format=yuv420p[c{i}]"
         for i in range(count)
     ]
-    if plan.crossfade > 0 and count > 1:
-        previous = "c0"
-        for i in range(1, count):
-            graph.append(
-                f"[{previous}][c{i}]xfade=transition=fade:duration={plan.crossfade}"
-                f":offset={plan.cuts[i]:.3f}[x{i}]"
-            )
-            previous = f"x{i}"
-        graph.append(f"[{previous}]null[base]")
-    else:
-        graph.append("".join(f"[c{i}]" for i in range(count)) + f"concat=n={count}:v=1:a=0[base]")
+    previous = "c0"
+    for i, transition in enumerate(plan.transitions, 1):
+        graph.append(
+            f"[{previous}][c{i}]xfade=transition={transition.kind}"
+            f":duration={transition.frames / video.fps:.4f}:offset={plan.cuts[i]:.3f}[x{i}]"
+        )
+        previous = f"x{i}"
+    graph.append(f"[{previous}]null[base]")
 
-    # The hook card grows from 90% to 100% and fades out.
-    zoom = f"0.9+0.1*min(t/{HOOK_SECONDS},1)"
+    # The hook card pops in past its full size, settles and fades out.
+    zoom = "if(lt(t,0.13),0.8+0.26*t/0.13,1.06-0.06*min((t-0.13)/0.12,1))"
     graph += [
         f"[{hook_input}:v]format=rgba,"
         f"scale=w='trunc(iw*({zoom})/2)*2':h='trunc(ih*({zoom})/2)*2':eval=frame,"
@@ -97,27 +97,34 @@ def _video_filters(plan: RenderPlan, hook_input: int, watermark_input: int | Non
     return graph
 
 
-def _audio_filters(plan: RenderPlan, voice_input: int, music_input: int | None) -> list[str]:
+def _audio_filters(
+    plan: RenderPlan, voice_input: int, music_input: int | None, effects_input: int | None
+) -> list[str]:
     audio, total = plan.audio, plan.total
     stereo = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
     finish = f"loudnorm=I={audio.loudnorm_target}:TP=-1.5:LRA=11,aresample=48000[a]"
     graph = [f"[{voice_input}:a]{stereo},apad=whole_dur={total:.3f}[voice]"]
-    if music_input is None:
+    layers = ["[voice]"]
+    if music_input is not None:
+        fade_at = max(total - MUSIC_FADE, 0)
+        graph.append(
+            f"[{music_input}:a]{stereo},volume={audio.music_volume_db}dB,"
+            f"atrim=duration={total:.3f},afade=t=out:st={fade_at:.3f}:d={MUSIC_FADE}[music]"
+        )
+        layers.append("[music]")
+        if audio.duck_under_voice:
+            graph += [
+                "[voice]asplit=2[say][key]",
+                "[music][key]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=350[low]",
+            ]
+            layers = ["[say]", "[low]"]
+    if effects_input is not None:
+        graph.append(f"[{effects_input}:a]{stereo},volume={audio.effects_volume_db}dB[effects]")
+        layers.append("[effects]")
+    if len(layers) == 1:
         return [*graph, f"[voice]{finish}"]
-    fade_at = max(total - 1.0, 0)
-    graph.append(
-        f"[{music_input}:a]{stereo},volume={audio.music_volume_db}dB,"
-        f"atrim=duration={total:.3f},afade=t=out:st={fade_at:.3f}:d=1.0[music]"
-    )
-    if audio.duck_under_voice:
-        graph += [
-            "[voice]asplit=2[say][key]",
-            "[music][key]sidechaincompress=threshold=0.03:ratio=6:attack=20:release=350[low]",
-            "[say][low]amix=inputs=2:duration=first:normalize=0[mix]",
-        ]
-    else:
-        graph.append("[voice][music]amix=inputs=2:duration=first:normalize=0[mix]")
-    return [*graph, f"[mix]{finish}"]
+    mix = f"amix=inputs={len(layers)}:duration=first:normalize=0"
+    return [*graph, f"{''.join(layers)}{mix},{finish}"]
 
 
 def build_render_args(plan: RenderPlan) -> list[str]:
@@ -132,16 +139,19 @@ def build_render_args(plan: RenderPlan) -> list[str]:
     voice_input = hook_input + 1
     inputs += ["-i", str(plan.voice)]
     next_input = voice_input + 1
-    music_input = watermark_input = None
+    music_input = watermark_input = effects_input = None
     if plan.music:
         inputs += ["-stream_loop", "-1", "-i", str(plan.music)]
         music_input, next_input = next_input, next_input + 1
     if plan.watermark:
         inputs += ["-i", str(plan.watermark)]
-        watermark_input = next_input
+        watermark_input, next_input = next_input, next_input + 1
+    if plan.effects:
+        inputs += ["-i", str(plan.effects)]
+        effects_input = next_input
     graph = [
         *_video_filters(plan, hook_input, watermark_input),
-        *_audio_filters(plan, voice_input, music_input),
+        *_audio_filters(plan, voice_input, music_input, effects_input),
     ]
     return [
         *inputs,

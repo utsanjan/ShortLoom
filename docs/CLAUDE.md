@@ -29,6 +29,9 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
 - `news.py` collects headlines, asks the LLM which matter, traces each to its original source and sends a card. A story becomes a job only after the owner picks a take (`READY`).
 - `facts.py` checks numbers, names and copied wording against the source. Wrong numbers are rejected; unknown names become warnings on the review message.
 - `graphics.py` draws the animated graphics (number, compare, list, timeline, quote). The LLM attaches them to scenes, and `graphic_problem` in `scriptwriter.py` drops any with a fact or quote that isn't in the source. A scene without one uses footage from Coverr, then Pixabay, then an AI illustration from Cloudflare (`illustrate.py`, optional), then a gradient card. Illustrations must look drawn, never like a photo of the event.
+- `effects.py` plans the pace: transitions, snap zooms on spoken words, and sound effects made with NumPy, so there's nothing to license. Plain cuts stay in between on purpose. `clip_durations` adds each transition's overlap, so the length of the video never changes.
+- `write_script` drafts, then asks for one edit with `prompts/script_edit.md`. If the edit fails its checks, the draft is kept. `_lessons` adds the best and worst openings once 6 videos have views.
+- Hooks must be true and the video must deliver what they promise. Don't loosen `FILLER` or the source checks to get more clicks.
 - `state/` is plain JSON locally, and git-ignored. In CI, `sealing.py` stores it as one encrypted file on the `state` branch, checked out at `sealed/`. All writes go through `State`.
 - In CI, log arguments that are text are hidden. An error's message is shown only if its class sets `public = True`.
 - `LLMClient.generate_json` validates, retries with the problems listed, then tries the fallback provider. Content rules belong in a `check` function, not only in the prompt.
@@ -43,4 +46,5 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
 - Topics come from six news sources by default, with a take picked by the owner. Set `news.enabled: false` for the plan's generated topics.
 - State and videos are encrypted, and the real `channel.yaml` is git-ignored and stored as a secret, because the repo is public.
 - News videos publish about 30 minutes after approval instead of waiting for a slot.
+- Videos run 20 to 45 seconds with 6 to 12 short scenes, instead of 25 to 60 seconds with 4 to 8, because watch-through matters most.
 - Music can also be sent to the bot, since tracks in `assets/music/` are git-ignored and never reach CI.
