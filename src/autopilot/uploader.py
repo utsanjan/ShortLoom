@@ -1,0 +1,216 @@
+"""Send approved videos out: to YouTube, or back to me with ready-to-paste metadata."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from autopilot import github, youtube
+from autopilot.config import Config, upload_mode
+from autopilot.errors import AutopilotError, ProviderError, QuotaExceeded
+from autopilot.models import JobStatus, VideoJob, now_utc
+from autopilot.review_bot import record_failure, shrink_for_telegram
+from autopilot.schedule import local_label, next_free_slot, taken_slots
+from autopilot.state import State
+from autopilot.telegram import Telegram
+from autopilot.utils.logging import for_job
+from autopilot.utils.retry import RetryableError, with_retry
+
+log = logging.getLogger(__name__)
+
+QUOTA_REASONS = {"quotaExceeded", "dailyLimitExceeded", "uploadLimitExceeded"}
+CHUNK = 8 * 1024 * 1024
+
+
+def build_body(job: VideoJob, config: Config, publish_at: datetime) -> dict:
+    assert job.metadata
+    settings = config.settings.youtube
+    status: dict[str, Any] = {
+        "privacyStatus": settings.privacy_on_upload,
+        "selfDeclaredMadeForKids": settings.made_for_kids,
+        "containsSyntheticMedia": job.voice_mode == "ai",
+    }
+    if settings.use_publish_at:
+        status["publishAt"] = publish_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "snippet": {
+            "title": job.metadata.title,
+            "description": job.metadata.description,
+            "tags": job.metadata.tags,
+            "categoryId": str(config.channel.channel.category_id),
+            "defaultLanguage": config.channel.channel.language,
+        },
+        "status": status,
+    }
+
+
+def next_quota_reset(now: datetime) -> datetime:
+    """YouTube quotas reset at midnight Pacific time."""
+    zone = ZoneInfo("America/Los_Angeles")
+    tomorrow = now.astimezone(zone).date() + timedelta(days=1)
+    return datetime.combine(tomorrow, time(), zone).astimezone(UTC)
+
+
+def _error_reason(exc: Any) -> str:
+    try:
+        return json.loads(exc.content)["error"]["errors"][0]["reason"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return ""
+
+
+def _guard(call: Any, what: str, job_id: str) -> Any:
+    """Run a Google API call with retries, translating its errors."""
+    from googleapiclient.errors import HttpError
+
+    def attempt() -> Any:
+        try:
+            return call()
+        except HttpError as exc:
+            reason = _error_reason(exc)
+            if reason in QUOTA_REASONS:
+                raise QuotaExceeded(f"YouTube quota used up ({reason})") from exc
+            if exc.resp.status >= 500 or exc.resp.status == 429:
+                raise RetryableError(f"HTTP {exc.resp.status} {reason}") from exc
+            raise ProviderError(f"{what} failed: {reason or exc.reason}") from exc
+        except OSError as exc:  # dropped connections and timeouts
+            raise RetryableError(str(exc)) from exc
+
+    return with_retry(attempt, what=what, job_id=job_id, attempts=5)
+
+
+def find_existing(api: Any, title: str, job_id: str) -> str | None:
+    """Look for this video among the latest uploads, in case a run died after uploading it."""
+    channels = _guard(
+        lambda: api.channels().list(part="contentDetails", mine=True).execute(),
+        "YouTube channel lookup",
+        job_id,
+    )
+    if not channels.get("items"):
+        raise ProviderError("This Google account has no YouTube channel")
+    playlist = channels["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    try:
+        items = _guard(
+            lambda: (
+                api.playlistItems()
+                .list(part="snippet", playlistId=playlist, maxResults=10)
+                .execute()
+            ),
+            "YouTube recent uploads",
+            job_id,
+        )
+    except QuotaExceeded:
+        raise
+    except ProviderError:
+        return None  # the uploads playlist doesn't exist until the first upload
+    for item in items.get("items", []):
+        if item["snippet"]["title"] == title:
+            return item["snippet"]["resourceId"]["videoId"]
+    return None
+
+
+def upload_video(api: Any, video: Path, body: dict, job_id: str) -> str:
+    from googleapiclient.http import MediaFileUpload
+
+    if existing := find_existing(api, body["snippet"]["title"], job_id):
+        for_job(log, job_id).warning("Already on YouTube as %s; not uploading again", existing)
+        return existing
+    media = MediaFileUpload(str(video), mimetype="video/mp4", resumable=True, chunksize=CHUNK)
+    insert = api.videos().insert(part="snippet,status", body=body, media_body=media)
+    response = None
+    while response is None:  # each retry resumes from the last chunk YouTube confirmed
+        _, response = _guard(insert.next_chunk, "YouTube upload", job_id)
+    return response["id"]
+
+
+def locate_video(job: VideoJob, config: Config) -> Path:
+    if job.video_path and (path := config.root / job.video_path).exists():
+        return path
+    if job.artifact_name and github.can_use_api():
+        dest = config.output_dir / job.id / f"{job.id}.mp4"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return github.fetch_from_artifact(job.artifact_name, dest.name, dest, job.id)
+    raise AutopilotError("The rendered video file is missing")
+
+
+def _send_for_manual_upload(
+    job: VideoJob, video: Path, slot: datetime, config: Config, bot: Telegram
+) -> None:
+    assert job.metadata
+    when = local_label(slot, config.channel.schedule)
+    disclosure = "\n⚠️ Set “Altered or synthetic content” to Yes." if job.voice_mode == "ai" else ""
+    bot.send_video(
+        shrink_for_telegram(video, job),
+        f"📤 Ready to upload. Suggested time: {when}.{disclosure}\n"
+        "When it's up, send me its YouTube link so I can track its stats.",
+    )
+    # Separate messages, so each one can be copied with a single tap.
+    bot.send_message(job.metadata.title)
+    bot.send_message(job.metadata.description)
+    bot.send_message(", ".join(job.metadata.tags))
+
+
+def mark_published(state: State, now: datetime) -> None:
+    for job in state.with_status(JobStatus.UPLOADED):
+        if job.youtube.publish_at and job.youtube.publish_at <= now:
+            state.save_job(job, JobStatus.PUBLISHED)
+
+
+def upload_due(config: Config, state: State, bot: Telegram, dry_run: bool = False) -> int:
+    """Upload every approved video into the next open slot. Returns how many went out."""
+    now = now_utc()
+    mark_published(state, now)
+    approved = state.with_status(JobStatus.APPROVED)
+    if not approved:
+        return 0
+    if state.bot.paused:
+        log.info("Paused; %d approved videos are waiting", len(approved))
+        return 0
+    mode = upload_mode()
+    blocked = state.bot.uploads_blocked_until
+    if mode == "api" and blocked and now < blocked:
+        log.info("YouTube quota is used up until %s", blocked.isoformat())
+        return 0
+
+    api, done = None, 0
+    for job in approved:
+        logger = for_job(log, job.id)
+        try:
+            slot = next_free_slot(config.channel.schedule, taken_slots(state), now)
+            if dry_run:
+                logger.info("Dry run: would upload (%s) for %s", mode, slot.isoformat())
+                continue
+            video = locate_video(job, config)
+            if mode == "api":
+                api = api or youtube.data_api()
+                body = build_body(job, config, slot)
+                job.youtube.video_id = upload_video(api, video, body, job.id)
+            else:
+                _send_for_manual_upload(job, video, slot, config, bot)
+        except QuotaExceeded as exc:
+            logger.warning("%s; trying again after the reset", exc)
+            state.bot.uploads_blocked_until = next_quota_reset(now)
+            state.save_bot()
+            break
+        except AutopilotError as exc:
+            logger.error("Upload failed: %s", exc)
+            record_failure(job, exc, state, bot)
+            continue
+        job.youtube.publish_at, job.youtube.uploaded_at = slot, now_utc()
+        job.attempts, job.error = 0, None
+        state.save_job(job, JobStatus.UPLOADED)
+        done += 1
+        shutil.rmtree(config.output_dir / job.id, ignore_errors=True)
+        if mode == "api":
+            when = local_label(slot, config.channel.schedule)
+            try:
+                bot.send_message(
+                    f"🚀 Uploaded, going live {when}\nhttps://youtube.com/shorts/{job.youtube.video_id}"
+                )
+            except AutopilotError as exc:  # the upload itself is already done and saved
+                logger.warning("Could not send the upload notice: %s", exc)
+    return done

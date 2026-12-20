@@ -1,0 +1,40 @@
+"""Publish slots: local times in config, UTC everywhere else."""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from autopilot.config import Schedule
+from autopilot.errors import AutopilotError
+from autopilot.models import JobStatus
+from autopilot.state import State
+
+LEAD = timedelta(minutes=30)  # time YouTube needs to process the upload
+HORIZON_DAYS = 90
+
+
+def taken_slots(state: State) -> list[datetime]:
+    jobs = state.with_status(JobStatus.UPLOADED, JobStatus.PUBLISHED)
+    return [job.youtube.publish_at for job in jobs if job.youtube.publish_at]
+
+
+def next_free_slot(schedule: Schedule, taken: list[datetime], now: datetime) -> datetime:
+    zone = ZoneInfo(schedule.timezone)
+    used = {slot.astimezone(UTC) for slot in taken}
+    per_day = Counter(slot.astimezone(zone).date() for slot in taken)
+    today = now.astimezone(zone).date()
+    for offset in range(HORIZON_DAYS):
+        day = today + timedelta(days=offset)
+        if per_day[day] >= schedule.max_videos_per_day:
+            continue
+        for text in schedule.publish_slots:
+            slot = datetime.combine(day, time.fromisoformat(text), zone).astimezone(UTC)
+            if slot >= now + LEAD and slot not in used:
+                return slot
+    raise AutopilotError(f"No free publish slot in the next {HORIZON_DAYS} days")
+
+
+def local_label(moment: datetime, schedule: Schedule) -> str:
+    return moment.astimezone(ZoneInfo(schedule.timezone)).strftime("%a %d %b, %H:%M")

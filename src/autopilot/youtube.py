@@ -1,0 +1,61 @@
+"""YouTube credentials and API clients."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from autopilot.config import require_env
+from autopilot.errors import ProviderError
+
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
+]
+
+
+def _client(name: str, version: str) -> Any:
+    from google.auth.exceptions import GoogleAuthError
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+
+    client_id, secret, refresh_token = require_env(
+        "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN"
+    )
+    credentials = Credentials(
+        token=None,
+        refresh_token=refresh_token,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=client_id,
+        client_secret=secret,
+        scopes=SCOPES,
+    )
+    try:
+        credentials.refresh(Request())
+    except GoogleAuthError as exc:
+        raise ProviderError(
+            f"YouTube sign-in failed ({exc}). Run scripts/get_youtube_token.py again, and make "
+            "sure the OAuth consent screen is set to “In production”."
+        ) from exc
+    return build(name, version, credentials=credentials, cache_discovery=False)
+
+
+def data_api() -> Any:
+    return _client("youtube", "v3")
+
+
+def analytics_api() -> Any:
+    return _client("youtubeAnalytics", "v2")
+
+
+def check() -> str:
+    from googleapiclient.errors import HttpError
+
+    try:
+        items = data_api().channels().list(part="snippet", mine=True).execute().get("items", [])
+    except HttpError as exc:
+        raise ProviderError(f"YouTube: {exc.reason}") from exc
+    if not items:
+        raise ProviderError("this Google account has no YouTube channel")
+    return f"channel “{items[0]['snippet']['title']}”"

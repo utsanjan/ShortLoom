@@ -1,0 +1,373 @@
+"""Run jobs through the pipeline. Each step saves, so a crashed run picks up where it stopped."""
+
+from __future__ import annotations
+
+import logging
+import random
+from pathlib import Path
+from typing import Literal
+
+from autopilot import topics
+from autopilot.broll import gather_clips
+from autopilot.captions import build_ass
+from autopilot.cards import text_card
+from autopilot.config import Config, VisualStyle, env
+from autopilot.errors import AutopilotError
+from autopilot.llm.base import JSONGenerator
+from autopilot.metadata import write_metadata
+from autopilot.models import JobStatus, VideoJob, now_utc
+from autopilot.render import (
+    CROSSFADE,
+    HOOK_SECONDS,
+    MUSIC_TYPES,
+    TAIL,
+    THUMBNAIL_AT,
+    RenderPlan,
+    clip_durations,
+    frame_align,
+    render,
+    space_cuts,
+)
+from autopilot.review_bot import record_failure, send_for_review
+from autopilot.scriptwriter import choose_format_and_style, resize_script, write_script
+from autopilot.state import State
+from autopilot.telegram import Telegram
+from autopilot.transcribe import align, match_ratio, scene_boundaries, transcribe
+from autopilot.utils.logging import for_job
+from autopilot.voice.base import SpeechSynthesizer, VoiceTrack
+from autopilot.voice.own_voice import clean_recording
+
+log = logging.getLogger(__name__)
+
+Stage = Literal["script", "voice", "render", "review"]
+STAGES: tuple[Stage, ...] = ("script", "voice", "render", "review")
+DONE_AFTER = {  # the status a job has once a stage is finished
+    "script": JobStatus.SCRIPTED,
+    "voice": JobStatus.VOICED,
+    "render": JobStatus.RENDERED,
+    "review": JobStatus.IN_REVIEW,
+}
+IN_PROGRESS = (
+    JobStatus.REGENERATE,
+    JobStatus.IDEA,
+    JobStatus.SCRIPTED,
+    JobStatus.VOICED,
+    JobStatus.RENDERED,
+)
+MAX_PER_RUN = 2
+MAX_RESIZES = 2
+OFF_SCRIPT = 0.6  # below this match, my recording doesn't follow the script
+
+
+class Pipeline:
+    def __init__(
+        self,
+        config: Config,
+        state: State,
+        llm: JSONGenerator,
+        voice: SpeechSynthesizer,
+        bot: Telegram | None,
+        rng: random.Random | None = None,
+    ):
+        self.config = config
+        self.state = state
+        self.llm = llm
+        self.voice = voice
+        self.bot = bot
+        self.rng = rng or random.Random()
+
+    # Choosing work
+
+    def waiting_for_me(self, job: VideoJob) -> bool:
+        return (
+            job.status == JobStatus.SCRIPTED
+            and job.voice_mode == "own"
+            and job.voice_requested
+            and not job.voice_file_id
+        )
+
+    def queued(self) -> int:
+        """Videos I've yet to review or that haven't gone live, including ones awaiting my voice."""
+        now = now_utc()
+        return sum(
+            job.status in (JobStatus.IN_REVIEW, JobStatus.APPROVED)
+            or self.waiting_for_me(job)
+            or (
+                job.status == JobStatus.UPLOADED
+                and job.youtube.publish_at is not None
+                and job.youtube.publish_at > now
+            )
+            for job in self.state.jobs
+        )
+
+    def produce(self, stop_after: Stage = "review", count: int | None = None) -> list[VideoJob]:
+        """Finish interrupted jobs first, then start new ones until enough are queued."""
+        requested = self.state.bot.produce_requested and stop_after == "review"
+        if self.state.bot.paused and not requested and count is None:
+            log.info("Paused; nothing produced")
+            return []
+        if requested:
+            self.state.bot.produce_requested = False
+            self.state.save_bot()
+        limit = count or MAX_PER_RUN
+        order = {status: index for index, status in enumerate(IN_PROGRESS)}
+        unfinished = [
+            job
+            for job in self.state.with_status(*IN_PROGRESS)
+            if not self.waiting_for_me(job)
+            and (stop_after == "review" or order[job.status] < order[DONE_AFTER[stop_after]])
+        ]
+        handled = []
+        for job in unfinished[:limit]:
+            self.run_job(job, stop_after)
+            handled.append(job)
+        while len(handled) < limit:
+            enough = self.queued() >= self.config.channel.schedule.produce_ahead
+            if count is None and enough and not (requested and not handled):
+                break
+            job = self.new_job()
+            self.run_job(job, stop_after)
+            handled.append(job)
+        return handled
+
+    def new_job(self) -> VideoJob:
+        topic, skipped = topics.pick_topic(self.config, self.state, self.llm, self.rng)
+        for message in skipped:
+            log.info(message)
+            if self.bot:
+                self.bot.send_message(message)
+        format_id, style_id = choose_format_and_style(self.config, self.state, self.rng)
+        job = VideoJob(
+            topic=topic,
+            format_id=format_id,
+            style_id=style_id,
+            voice_mode=self.config.channel.persona.voice_mode,
+        )
+        self.state.save_job(job)
+        topics.mark_used(topic, self.state)
+        return job
+
+    # Running one job
+
+    def run_job(self, job: VideoJob, stop_after: Stage = "review") -> None:
+        """Advance a job as far as `stop_after`. Failures are recorded, not raised."""
+        logger = for_job(log, job.id)
+        try:
+            if job.status == JobStatus.REGENERATE:
+                self._reset_for_regeneration(job)
+            self._rewind_if_files_are_missing(job)
+            for stage in STAGES[: STAGES.index(stop_after) + 1]:
+                if job.status != self._status_before(stage):
+                    continue
+                logger.info("Starting stage: %s", stage)
+                if not getattr(self, f"_{stage}")(job):
+                    return  # waiting for my recording
+                self.state.save_job(job, DONE_AFTER[stage])
+        except Exception as exc:
+            logger.exception("Job failed")
+            record_failure(job, exc, self.state, self.bot)
+
+    @staticmethod
+    def _status_before(stage: Stage) -> JobStatus:
+        index = STAGES.index(stage)
+        return JobStatus.IDEA if index == 0 else DONE_AFTER[STAGES[index - 1]]
+
+    def _reset_for_regeneration(self, job: VideoJob) -> None:
+        job.format_id, job.style_id = choose_format_and_style(
+            self.config, self.state, self.rng, exclude_format=job.format_id
+        )
+        fresh = VideoJob(
+            id=job.id, created_at=job.created_at, topic=job.topic, format_id=job.format_id,
+            style_id=job.style_id, voice_mode=self.config.channel.persona.voice_mode,
+        )  # fmt: skip
+        for name in VideoJob.model_fields:
+            setattr(job, name, getattr(fresh, name))
+        self.state.save_job(job)
+
+    def _rewind_if_files_are_missing(self, job: VideoJob) -> None:
+        """CI runners start empty, so a resumed job may have lost its files."""
+        if job.status == JobStatus.RENDERED and not self._exists(job.video_path):
+            job.status = JobStatus.VOICED
+        if job.status == JobStatus.VOICED and not (job.words and self._exists(job.voice_path)):
+            job.status = JobStatus.SCRIPTED
+
+    def retry_failed(self, job: VideoJob) -> None:
+        """Put a failed job back at the last step it finished."""
+        if job.approved:
+            status = JobStatus.APPROVED
+        elif job.metadata and job.video_path:
+            status = JobStatus.RENDERED
+        elif job.words:
+            status = JobStatus.VOICED
+        else:
+            status = JobStatus.SCRIPTED if job.script else JobStatus.IDEA
+        job.attempts, job.error = 0, None
+        self.state.save_job(job, status)
+
+    def _exists(self, relative: str | None) -> bool:
+        return bool(relative) and (self.config.root / relative).exists()
+
+    def _folder(self, job: VideoJob) -> Path:
+        return self.config.output_dir / job.id
+
+    def _relative(self, path: Path) -> str:
+        return str(path.relative_to(self.config.root))
+
+    # Stages. Each returns False when the job has to wait for me.
+
+    def _script(self, job: VideoJob) -> bool:
+        job.script = write_script(job, self.config, self.state, self.llm)
+        return True
+
+    def _voice(self, job: VideoJob) -> bool:
+        assert job.script
+        if job.voice_mode == "own":
+            track = self._own_voice(job)
+            if track is None:
+                return False
+        else:
+            track = self._ai_voice(job)
+        script_words = job.script.full_text.split()
+        heard = transcribe(track.path, self.config.settings.whisper, self.config.cache_dir, job.id)
+        if not heard:
+            raise AutopilotError("No speech was recognized in the voice track")
+        aligned = align(script_words, heard, track.duration)
+        ratio = match_ratio(script_words, heard)
+        if ratio < OFF_SCRIPT:
+            for_job(log, job.id).warning("Voice matches only %.0f%% of the script", ratio * 100)
+        # If I went off script, caption what I said instead of what was written.
+        off_script = job.voice_mode == "own" and ratio < OFF_SCRIPT
+        job.words = heard if off_script else aligned
+        total = min(track.duration + TAIL, self.config.settings.video.max_seconds)
+        cuts = space_cuts(scene_boundaries(job.script.segments, aligned, total))
+        job.cuts = frame_align(cuts, self.config.settings.video.fps)
+        job.voice_path = self._relative(track.path)
+        return True
+
+    def _duration_ok(self, seconds: float) -> bool:
+        video = self.config.settings.video
+        return video.min_seconds <= seconds <= video.max_seconds - TAIL
+
+    def _ai_voice(self, job: VideoJob) -> VoiceTrack:
+        dest = self._folder(job) / "voice.wav"
+        for attempt in range(MAX_RESIZES + 1):
+            assert job.script
+            track = self.voice.synthesize(job.script.segments, dest, job.id)
+            if self._duration_ok(track.duration):
+                return track
+            for_job(log, job.id).warning("Voice is %.1f s; out of range", track.duration)
+            if attempt < MAX_RESIZES:
+                job.script = resize_script(job, self.config, self.state, self.llm, track.duration)
+                self.state.save_job(job)
+        raise AutopilotError(f"The voiceover is still {track.duration:.0f} s after two rewrites")
+
+    def _own_voice(self, job: VideoJob) -> VoiceTrack | None:
+        assert job.script
+        if self.bot is None:
+            raise AutopilotError("voice_mode: own needs the Telegram bot")
+        if not job.voice_file_id:
+            self.bot.send_message(
+                f"🎙 Please record this as one voice note:\n\n{job.script.full_text}"
+            )
+            job.voice_requested = not self.bot.dry_run
+            self.state.save_job(job)
+            return None
+        source = self.bot.download_file(job.voice_file_id, self._folder(job) / "recording.ogg")
+        track = clean_recording(source, self._folder(job) / "voice.wav", job.id)
+        if self._duration_ok(track.duration):
+            return track
+        video = self.config.settings.video
+        self.bot.send_message(
+            f"That recording is {track.duration:.0f} s. It has to be {video.min_seconds:.0f} to "
+            f"{video.max_seconds:.0f} s. Please send another one for “{job.topic.title}”."
+        )
+        job.voice_file_id, job.voice_requested = None, True
+        self.state.save_job(job)
+        return None
+
+    def _render(self, job: VideoJob) -> bool:
+        self.render_video(job)
+        job.metadata = write_metadata(job, self.config, self.llm)
+        return True
+
+    def _review(self, job: VideoJob) -> bool:
+        if self.bot is None:
+            raise AutopilotError("Telegram is not configured")
+        assert job.video_path
+        send_for_review(job, self.config.root / job.video_path, self.config, self.state, self.bot)
+        return True
+
+    # Rendering
+
+    def _style(self, job: VideoJob) -> VisualStyle:
+        styles = self.config.channel.visual_styles
+        return next((style for style in styles if style.id == job.style_id), styles[0])
+
+    def render_video(self, job: VideoJob) -> Path:
+        if not (job.script and job.words and job.cuts and self._exists(job.voice_path)):
+            raise AutopilotError(f"Job {job.id} has no voice track to render")
+        config, style, folder = self.config, self._style(job), self._folder(job)
+        fonts = config.assets_dir / "fonts"
+        font = fonts / f"{style.font}.ttf"
+        if not font.exists():
+            raise AutopilotError(f"Font not found: {font}")
+        crossfade = CROSSFADE if style.transition == "fade" else 0.0
+        clips = gather_clips(
+            job, clip_durations(job.cuts, crossfade), style, font, config, self.state, self.llm
+        )
+        captions = folder / "captions.ass"
+        captions.write_text(
+            build_ass(
+                job.words, job.script.lines, job.cuts, style, font,
+                config.settings.video, label_from=HOOK_SECONDS,
+            ),
+            encoding="utf-8",
+        )  # fmt: skip
+        hook = text_card(job.script.hook, folder / "hook.png", style, font, config.settings.video)
+        music = self._pick_music(job)
+        logos = sorted((config.assets_dir / "brand").glob("*.png"))
+        output = render(
+            RenderPlan(
+                clips=clips,
+                cuts=job.cuts,
+                crossfade=crossfade,
+                hook_card=hook,
+                captions=captions,
+                fonts_dir=fonts,
+                voice=config.root / job.voice_path,  # type: ignore[operator]
+                output=folder / f"{job.id}.mp4",
+                video=config.settings.video,
+                audio=config.settings.audio,
+                music=music,
+                watermark=logos[0] if logos else None,
+            ),
+            job.id,
+        )
+        job.video_path = self._relative(output)
+        job.thumbnail_frame_s = THUMBNAIL_AT
+        if run_id := env("GITHUB_RUN_ID"):
+            job.artifact_name = f"videos-{run_id}-{env('GITHUB_RUN_ATTEMPT', '1')}"
+        self.state.save_job(job)
+        return output
+
+    def _pick_music(self, job: VideoJob) -> Path | None:
+        """A random track, avoiding the previous video's. Tracks come from disk or Telegram."""
+        folder = self.config.assets_dir / "music"
+        local = {p.name: p for p in sorted(folder.glob("*")) if p.suffix.lower() in MUSIC_TYPES}
+        remote = {track.unique_id: track for track in self.state.bot.music} if self.bot else {}
+        names = [*local, *remote]
+        if not names:
+            for_job(log, job.id).warning("The music library is empty; rendering without music")
+            job.music = None
+            return None
+        last = next(
+            (j.music for j in reversed(self.state.jobs) if j.id != job.id and j.music), None
+        )
+        job.music = self.rng.choice([name for name in names if name != last] or names)
+        if job.music in local:
+            return local[job.music]
+        cached = self.config.cache_dir / "music" / job.music
+        if not cached.exists():
+            assert self.bot
+            self.bot.download_file(remote[job.music].file_id, cached)
+        return cached

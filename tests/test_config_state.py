@@ -1,0 +1,96 @@
+import json
+
+import pytest
+import yaml
+
+from autopilot import config as cfg
+from autopilot import state as state_module
+from autopilot.errors import AutopilotError, ConfigError
+from autopilot.models import JobStatus
+from autopilot.state import State, write_json_atomic
+from autopilot.utils.logging import redact
+
+
+def write_channel(root, data):
+    (root / "config").mkdir(exist_ok=True)
+    text = data if isinstance(data, str) else yaml.safe_dump(data)
+    (root / "config" / "channel.yaml").write_text(text)
+
+
+def test_shipped_template_lists_every_placeholder():
+    with pytest.raises(ConfigError) as error:
+        cfg._load_yaml(cfg.ROOT / "tests" / "data" / "channel_template.yaml", cfg.ChannelConfig)
+    for name in ("channel.name", "channel.niche", "persona.tone", "persona.opinions[0]"):
+        assert name in str(error.value)
+
+
+def test_valid_channel_loads(tmp_path, channel_data):
+    write_channel(tmp_path, channel_data)
+    assert cfg.load_channel(tmp_path).channel.name == "Test"
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda d: d["channel"].pop("niche"), "channel.niche"),
+        (lambda d: d["schedule"].update(timezone="Mars/Base"), "unknown timezone"),
+        (lambda d: d["schedule"].update(publish_slots=["7pm"]), "24-hour"),
+        (lambda d: d["persona"].update(opinions=[]), "persona.opinions"),
+        (lambda d: d["visual_styles"][0].update(caption_color="yellow"), "caption_color"),
+        (lambda d: d["channel"].update(nich="typo"), "channel.nich"),
+    ],
+)
+def test_bad_values_are_named(tmp_path, channel_data, change, expected):
+    change(channel_data)
+    write_channel(tmp_path, channel_data)
+    with pytest.raises(ConfigError, match=expected):
+        cfg.load_channel(tmp_path)
+
+
+def test_bad_yaml_and_missing_file(tmp_path):
+    with pytest.raises(ConfigError, match="file not found"):
+        cfg.load_channel(tmp_path)
+    write_channel(tmp_path, "channel: [unclosed")
+    with pytest.raises(ConfigError, match="not valid YAML"):
+        cfg.load_channel(tmp_path)
+
+
+def test_failed_write_keeps_the_old_file(tmp_path, monkeypatch):
+    path = tmp_path / "data.json"
+    write_json_atomic(path, {"v": 1})
+
+    def crash(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state_module.os, "replace", crash)
+    with pytest.raises(OSError):
+        write_json_atomic(path, {"v": 2})
+    assert json.loads(path.read_text()) == {"v": 1}
+    assert [p.name for p in tmp_path.iterdir()] == ["data.json"]
+
+
+def test_jobs_survive_a_restart(state, make_job):
+    job = make_job(JobStatus.SCRIPTED)
+    loaded = State(state.dir).job(job.id)
+    assert loaded == job
+    state.save_job(job, JobStatus.VOICED)
+    assert State(state.dir).job(job.id).status == JobStatus.VOICED
+
+
+def test_read_only_state_writes_nothing(tmp_path):
+    state = State(tmp_path / "state", read_only=True)
+    state.add_used_topic("x")
+    assert not (tmp_path / "state").exists()
+
+
+def test_corrupt_state_is_reported(tmp_path):
+    (tmp_path / "jobs.json").write_text("[{]")
+    with pytest.raises(AutopilotError, match="corrupt"):
+        State(tmp_path)
+
+
+def test_secrets_are_redacted(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:secret")
+    assert redact("https://api.telegram.org/bot123:secret/x") == (
+        "https://api.telegram.org/bot[TELEGRAM_BOT_TOKEN]/x"
+    )

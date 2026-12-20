@@ -1,0 +1,41 @@
+name: Weekly stats
+
+on:
+  schedule:
+    - cron: "37 4 * * 0" # Sunday 10:07 IST
+  workflow_dispatch:
+
+permissions:
+  contents: write # pushes the state branch
+
+concurrency:
+  group: autopilot
+  cancel-in-progress: false
+
+jobs:
+  analytics:
+    if: vars.AUTOPILOT_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/ci_state.sh ensure
+      - uses: actions/checkout@v7
+        with: { ref: state, path: state }
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -q -r requirements.txt && pip install -q --no-deps -e .
+      - name: Pull stats
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python -m autopilot analytics
+      - name: Save state
+        if: always()
+        run: scripts/ci_state.sh commit

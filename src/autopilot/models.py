@@ -1,0 +1,157 @@
+"""Data model shared by every step of the pipeline."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def short_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+class JobStatus(StrEnum):
+    IDEA = "IDEA"
+    SCRIPTED = "SCRIPTED"
+    VOICED = "VOICED"
+    RENDERED = "RENDERED"
+    IN_REVIEW = "IN_REVIEW"
+    APPROVED = "APPROVED"
+    UPLOADED = "UPLOADED"
+    PUBLISHED = "PUBLISHED"
+    REJECTED = "REJECTED"
+    FAILED = "FAILED"
+    REGENERATE = "REGENERATE"
+
+
+class Topic(BaseModel):
+    title: str
+    angle: str = ""
+    source: Literal["inbox", "generated", "analytics"] = "generated"
+    source_idea_id: str | None = None
+
+
+class Scene(BaseModel):
+    text: str
+    broll_query: str
+    label: str | None = None  # short on-screen text, e.g. "1" or "MYTH"
+    duration_hint: float = 0
+
+
+class Script(BaseModel):
+    hook: str
+    lines: list[Scene]
+    cta: str
+    cluster: str = ""  # broad theme, used to group performance stats
+
+    @property
+    def segments(self) -> list[str]:
+        """What is spoken, in order: one entry per scene, then the CTA."""
+        return [*(scene.text for scene in self.lines), self.cta]
+
+    @property
+    def full_text(self) -> str:
+        return " ".join(self.segments)
+
+    @property
+    def word_count(self) -> int:
+        return len(self.full_text.split())
+
+
+class Word(BaseModel):
+    word: str
+    start: float
+    end: float
+
+
+class VideoMetadata(BaseModel):
+    title: str
+    description: str
+    tags: list[str]
+    hashtags: list[str]
+
+
+class YouTubeInfo(BaseModel):
+    video_id: str | None = None
+    publish_at: datetime | None = None
+    uploaded_at: datetime | None = None
+
+
+class VideoJob(BaseModel):
+    id: str = Field(default_factory=short_id)
+    created_at: datetime = Field(default_factory=now_utc)
+    status: JobStatus = JobStatus.IDEA
+    format_id: str
+    style_id: str
+    topic: Topic
+    script: Script | None = None
+    voice_mode: Literal["ai", "own"] = "ai"
+    voice_file_id: str | None = None  # Telegram id of my own recording
+    voice_requested: bool = False
+    voice_path: str | None = None  # paths are relative to the repo root
+    words: list[Word] = []
+    cuts: list[float] = []  # scene boundaries in seconds, from 0 to the total length
+    clips: list[str] = []  # b-roll ids, e.g. "pexels_123"
+    music: str | None = None
+    video_path: str | None = None
+    artifact_name: str | None = None
+    thumbnail_frame_s: float | None = None
+    metadata: VideoMetadata | None = None
+    youtube: YouTubeInfo = YouTubeInfo()
+    telegram_message_id: int | None = None
+    approved: bool = False
+    attempts: int = 0
+    error: str | None = None
+
+
+class Idea(BaseModel):
+    id: str = Field(default_factory=short_id)
+    text: str
+    created_at: datetime = Field(default_factory=now_utc)
+    status: Literal["new", "used", "skipped"] = "new"
+
+
+class MusicTrack(BaseModel):
+    file_id: str
+    unique_id: str
+    title: str
+
+
+class BotState(BaseModel):
+    offset: int = 0
+    paused: bool = False
+    awaiting_title_for: str | None = None
+    produce_requested: bool = False
+    uploads_blocked_until: datetime | None = None
+    music: list[MusicTrack] = []
+
+
+class VideoStats(BaseModel):
+    job_id: str
+    video_id: str
+    title: str
+    format_id: str
+    cluster: str = ""
+    views: int = 0
+    avg_view_pct: float = 0
+    likes: int = 0
+    subs_gained: int = 0
+
+    @property
+    def score(self) -> float:
+        return self.views * self.avg_view_pct / 100
+
+
+class Performance(BaseModel):
+    updated_at: datetime | None = None
+    videos: list[VideoStats] = []  # best first
+    by_format: dict[str, float] = {}
+    by_cluster: dict[str, float] = {}
