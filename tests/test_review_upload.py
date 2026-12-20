@@ -121,6 +121,19 @@ def test_commands_and_music(review, state, bot):
     assert not saved.paused and saved.produce_requested and len(saved.music) == 1
 
 
+def test_automatic_mode_is_off_until_i_turn_it_on(review, state, bot):
+    assert not state.bot.auto
+    review.apply(Action("command", "auto"))
+    assert not state.bot.auto and "OFF" in bot.messages[-1]
+    press = {"callback_query": {"id": "1", "data": "auto:on", "message": {"chat": {"id": 42}}}}
+    review.apply(parse_update(press, "42"))
+    assert State(state.dir).bot.auto and "ON" in bot.messages[-1]
+    assert parse_update(press, "7") is None  # not my chat
+    typed = {"message": {"chat": {"id": 42}, "text": "/auto off"}}
+    review.apply(parse_update(typed, "42"))
+    assert not State(state.dir).bot.auto
+
+
 SCHEDULE = Schedule(publish_slots=["12:30", "19:00"], max_videos_per_day=2)
 
 

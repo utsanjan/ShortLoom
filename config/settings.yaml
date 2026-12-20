@@ -6,6 +6,23 @@ audio:
   music_volume_db: -20
   duck_under_voice: true
   loudnorm_target: -14
+  # Downloaded when first used, and credited in the description, as the license asks. Tracks in
+  # assets/music and ones sent to the bot are used too, and credited if their name is listed here.
+  music:
+    - credit: |-
+        Kevin MacLeod (incompetech.com)
+        Licensed under Creative Commons: By Attribution 4.0
+        https://creativecommons.org/licenses/by/4.0/
+      url: "https://incompetech.com/music/royalty-free/mp3-royaltyfree/{title}.mp3"
+      tracks:
+        - "Crypto"
+        - "Stay the Course"
+        - "I Can Feel it Coming"
+        - "Industrial Cinematic"
+        - "Half Mystery"
+        - "River of Io"
+        - "Rising Tide"
+        - "Tyrant"
 llm:
   # Scripts are written by the first model that answers. Checking and planning starts with the
   # second, to save requests of the first: each has its own daily limit, such as 20 for

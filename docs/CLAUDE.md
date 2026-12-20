@@ -4,12 +4,12 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
 
 ## Hard rules (these protect monetization)
 
-- Never publish without the owner's approval. Only jobs with status `APPROVED` may be uploaded.
+- Never publish without the owner's approval, unless they turned on automatic mode with `/auto` (`BotState.auto`, off by default). Never turn it on for them. Even then, a video with warnings waits for them. Only jobs with status `APPROVED` may be uploaded.
 - Keep variety: never repeat a format twice in a row, and reject topics too close to past ones.
-- Every script includes one of the owner's takes: the one they picked for a story, `persona.opinions`, or their idea note.
+- Every script includes one of the owner's takes: the one they picked for a story (in automatic mode, one of the suggested takes), `persona.opinions`, or their idea note.
 - Scripts about stories use only facts from the source text. They never explain how to repeat a hack, and call someone guilty only if the source says they were convicted or admitted it. Never read `avoid_domains` automatically.
 - The repo is public. Never commit or log channel settings, scripts, titles, ideas or unencrypted videos.
-- Use only Coverr and Pixabay footage (never premium or AI-generated clips), our own graphics and illustrations, the owner's own music and OFL fonts. Keep the Coverr credit in the description, because its free API requires it.
+- Use only Coverr and Pixabay footage (never premium or AI-generated clips), our own graphics and illustrations, music the owner sent or chose in `audio.music` and OFL fonts. Keep the music credit in the description, because CC BY requires it. Keep the Coverr credit in the description, because its free API requires it.
 - Set `containsSyntheticMedia` whenever the voice or visuals are AI.
 - No fake experts. No medical, legal or individual financial advice.
 - Everything stays free: no paid APIs or hosting.
@@ -57,4 +57,4 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
 - Stories wait for a publish slot. `stories.publish: "soon"` publishes about 30 minutes after approval, for news feeds.
 - Videos run 20 to 45 seconds with 6 to 12 short scenes, instead of 25 to 60 seconds with 4 to 8, because watch-through matters most.
 - There is one visual style instead of several, and every scene without footage is solid black.
-- Music can also be sent to the bot, since tracks in `assets/music/` are git-ignored and never reach CI.
+- Music comes from `audio.music` in `settings.yaml`, which is downloaded when first used and credited in the description. It can also be sent to the bot, since tracks in `assets/music/` are git-ignored and never reach CI.

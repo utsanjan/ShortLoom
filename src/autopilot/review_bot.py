@@ -39,7 +39,7 @@ YOUTUBE_LINK = re.compile(
 Kind = Literal[
     "approve", "regen", "title", "reject",
     "command", "idea", "voice", "music", "video_link", "text",
-    "take", "skipstory", "usearticle",
+    "take", "skipstory", "usearticle", "auto",
 ]  # fmt: skip
 BUTTON_KINDS = ("approve", "regen", "title", "reject")
 STORY_KINDS = ("take", "skipstory", "usearticle")
@@ -67,7 +67,7 @@ def parse_update(update: dict, chat_id: str) -> Action | None:
     if query := update.get("callback_query"):
         chat = (query.get("message") or {}).get("chat") or {}
         kind, _, job_id = query.get("data", "").partition(":")
-        if str(chat.get("id")) != str(chat_id) or kind not in BUTTON_KINDS + STORY_KINDS:
+        if str(chat.get("id")) != str(chat_id) or kind not in (*BUTTON_KINDS, *STORY_KINDS, "auto"):
             return None
         return Action(kind, job_id, callback_id=query["id"])  # type: ignore[arg-type]
 
@@ -87,7 +87,8 @@ def parse_update(update: dict, chat_id: str) -> Action | None:
     if not text:
         return None
     if text.startswith("/"):
-        return Action("command", text[1:].split()[0].split("@")[0].lower() if text[1:] else "")
+        name, *rest = text[1:].split() or [""]
+        return Action("command", name.split("@")[0].lower(), extra=" ".join(rest).lower())
     if match := re.match(r"idea\s*:\s*(.*)", text, re.IGNORECASE | re.DOTALL):
         return Action("idea", match.group(1).strip())
     if match := YOUTUBE_LINK.search(text):
@@ -109,22 +110,28 @@ def record_failure(job: VideoJob, exc: Exception, state: State, bot: Telegram | 
 
 
 def send_for_review(
-    job: VideoJob, video: Path, config: Config, state: State, bot: Telegram
+    job: VideoJob, video: Path, config: Config, state: State, bot: Telegram, auto: bool = False
 ) -> None:
+    """Send the finished video. With `auto`, it's only a notice: it goes out without a tap."""
     assert job.script and job.metadata
     preview = shrink_for_telegram(video, job)
     slot = publish_time(job, config, state, now_utc())
     caption = (
         f"{job.metadata.title}\n\n"
         f"Format: {job.format_id}\n"
-        f"If approved now, live: {local_label(slot, config.channel.schedule)}"
+        f"{'🤖 Going live by itself' if auto else 'If approved now, live'}: "
+        f"{local_label(slot, config.channel.schedule)}"
     )
     notes = [f"📝 {job.topic.title}", job.script.full_text]
     if story := state.story(job.topic.story_id):
         notes.append(f"Check it against {story.publisher}: {story.source_url}")
     notes += [f"⚠️ {warning}" for warning in job.warnings]
+    if state.bot.auto and not auto:
+        notes.append("🤖 Automatic mode is on, but this one waits for you because of the warning.")
     bot.send_message("\n\n".join(notes))
-    job.telegram_message_id = bot.send_video(preview, caption, review_buttons(job.id))
+    job.telegram_message_id = bot.send_video(
+        preview, caption, None if auto else review_buttons(job.id)
+    )
 
 
 def shrink_for_telegram(video: Path, job: VideoJob) -> Path:
@@ -163,7 +170,7 @@ class ReviewBot:
         elif action.kind in STORY_KINDS:
             self._story_button(action)
         elif action.kind == "command":
-            self._command(action.value)
+            self._command(action.value, action.extra)
         else:
             getattr(self, f"_{action.kind}")(action)
 
@@ -199,6 +206,34 @@ class ReviewBot:
         if job.telegram_message_id:
             self.bot.set_buttons(job.telegram_message_id, None)
         self.bot.send_message(reply)
+
+    def _auto(self, action: Action) -> None:
+        """The button under /auto."""
+        self.bot.answer_callback(action.callback_id, f"Automatic mode: {action.value}")
+        self._set_auto(action.value)
+
+    def _set_auto(self, choice: str) -> None:
+        bot_state = self.state.bot
+        if choice in ("on", "off"):
+            bot_state.auto = choice == "on"
+            self.state.save_bot()
+        limit = self.config.channel.schedule.max_videos_per_day
+        if bot_state.auto:
+            text = (
+                f"🤖 Automatic mode is ON. I pick the stories and takes, and publish up to {limit} "
+                "a day without asking. You still get each video here. One with a ⚠️ warning "
+                "waits for your tap, and so do videos you were already sent."
+            )
+            if bot_state.paused:
+                text += "\n⏸ Everything is paused, so nothing happens until /resume."
+            button = ("✋ Turn off", "auto:off")
+        else:
+            text = (
+                "✋ Automatic mode is OFF. New videos wait for your approval. "
+                "Ones already approved or scheduled still go out."
+            )
+            button = ("🤖 Turn on", "auto:on")
+        self.bot.send_message(text, [[button]])
 
     # Stories
 
@@ -265,7 +300,7 @@ class ReviewBot:
             self.state.bot.awaiting_title_for = None
             self.bot.send_message(
                 "I didn't understand that. Start a message with “idea:” to save a topic, "
-                "reply to a story card, or use /status, /pause, /resume or /next."
+                "reply to a story card, or use /status, /auto, /pause, /resume or /next."
             )
             return
         title = " ".join(action.value.split())
@@ -337,7 +372,7 @@ class ReviewBot:
 
     # Commands
 
-    def _command(self, name: str) -> None:
+    def _command(self, name: str, extra: str = "") -> None:
         bot_state = self.state.bot
         if name == "status":
             self.bot.send_message(self.status_text())
@@ -348,12 +383,14 @@ class ReviewBot:
                 if bot_state.paused
                 else "▶️ Running again."
             )
+        elif name == "auto":
+            self._set_auto(extra)
         elif name == "next":
             bot_state.produce_requested = True
             self.bot.send_message("🎬 I'll make one now. It usually takes 10 to 20 minutes.")
         else:
             self.bot.send_message(
-                "Commands: /status, /pause, /resume, /next.\n"
+                "Commands: /status, /auto, /pause, /resume, /next.\n"
                 "Start a message with “idea:” to save a topic. Send an audio file to add music."
             )
         self.state.save_bot()
@@ -361,6 +398,7 @@ class ReviewBot:
     def status_text(self) -> str:
         counts = Counter(job.status for job in self.state.jobs)
         lines = ["⏸ Paused" if self.state.bot.paused else "▶️ Running"]
+        lines.append(f"🤖 Automatic mode: {'on' if self.state.bot.auto else 'off'}")
         lines += [f"{status}: {counts[status]}" for status in JobStatus if counts[status]]
         scheduled = [
             job

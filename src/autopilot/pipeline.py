@@ -6,6 +6,7 @@ import logging
 import random
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from autopilot import topics
 from autopilot.broll import gather_shots
@@ -16,7 +17,7 @@ from autopilot.effects import plan_sounds, snap_times, write_sounds
 from autopilot.errors import AutopilotError
 from autopilot.llm.base import JSONGenerator
 from autopilot.metadata import write_metadata
-from autopilot.models import JobStatus, Story, VideoJob, now_utc
+from autopilot.models import JobStatus, Story, StoryStatus, VideoJob, now_utc
 from autopilot.render import (
     HOOK_SECONDS,
     MUSIC_TYPES,
@@ -39,6 +40,7 @@ from autopilot.state import State
 from autopilot.telegram import Telegram
 from autopilot.transcribe import align, match_ratio, scene_boundaries, transcribe
 from autopilot.utils.logging import for_job
+from autopilot.utils.retry import download
 from autopilot.voice.base import SpeechSynthesizer, VoiceTrack
 from autopilot.voice.own_voice import clean_recording
 
@@ -96,7 +98,9 @@ class Pipeline:
         """Videos I've yet to review or that haven't gone live, including ones awaiting my voice."""
         now = now_utc()
         return sum(
-            job.status in (JobStatus.IN_REVIEW, JobStatus.APPROVED)
+            job.status == JobStatus.APPROVED
+            # With /auto on, a video that waits for me must not stop the next ones.
+            or (job.status == JobStatus.IN_REVIEW and not self.state.bot.auto)
             or self.waiting_for_me(job)
             or (
                 job.status == JobStatus.UPLOADED
@@ -146,6 +150,8 @@ class Pipeline:
             log.info(message)
             if self.bot:
                 self.bot.send_message(message)
+        if topic is None and self.state.bot.auto and self._choose_story():
+            topic, _ = topics.pick_topic(self.config, self.state, self.llm, self.rng)
         if topic is None:
             return None
         format_id, style_id = choose_format_and_style(self.config, self.state, self.rng)
@@ -158,6 +164,21 @@ class Pipeline:
         self.state.save_job(job)
         topics.mark_used(topic, self.state)
         return job
+
+    def _choose_story(self) -> bool:
+        """With /auto on, take the story that has waited longest, with any of its takes."""
+        waiting = [s for s in self.state.stories_with(StoryStatus.WAITING) if s.takes]
+        if not waiting:
+            return False
+        story = waiting[0]
+        story.take, story.status = self.rng.choice(story.takes), StoryStatus.READY
+        self.state.save_stories()
+        if self.bot and story.message_id:
+            try:
+                self.bot.set_buttons(story.message_id, None)
+            except AutopilotError as exc:  # the card only looks open
+                log.warning("Could not close a story card: %s", exc)
+        return True
 
     # Running one job
 
@@ -174,7 +195,8 @@ class Pipeline:
                 logger.info("Starting stage: %s", stage)
                 if not getattr(self, f"_{stage}")(job):
                     return  # waiting for my recording
-                self.state.save_job(job, DONE_AFTER[stage])
+                approved = stage == "review" and job.approved
+                self.state.save_job(job, JobStatus.APPROVED if approved else DONE_AFTER[stage])
         except Exception as exc:
             logger.exception("Job failed")
             record_failure(job, exc, self.state, self.bot)
@@ -312,7 +334,11 @@ class Pipeline:
         if self.bot is None:
             raise AutopilotError("Telegram is not configured")
         assert job.video_path
-        send_for_review(job, self.config.root / job.video_path, self.config, self.state, self.bot)
+        # Nobody else checks these, so a video with a warning still waits for me.
+        auto = self.state.bot.auto and not job.warnings
+        video = self.config.root / job.video_path
+        send_for_review(job, video, self.config, self.state, self.bot, auto)
+        job.approved = auto
         return True
 
     # Rendering
@@ -390,23 +416,45 @@ class Pipeline:
         return output
 
     def _pick_music(self, job: VideoJob) -> Path | None:
-        """A random track, avoiding the previous video's. Tracks come from disk or Telegram."""
+        """A random track from settings, disk or Telegram, avoiding the previous video's."""
+        audio = self.config.settings.audio
         folder = self.config.assets_dir / "music"
         local = {p.name: p for p in sorted(folder.glob("*")) if p.suffix.lower() in MUSIC_TYPES}
         remote = {track.unique_id: track for track in self.state.bot.music} if self.bot else {}
-        names = [*local, *remote]
+        have = {Path(name).stem.casefold() for name in local}
+        listed = {
+            f"{title}.mp3": source.url.replace("{title}", quote(title))
+            for source in audio.music
+            for title in source.tracks
+            if title.casefold() not in have
+        }
+        names = [*local, *remote, *listed]
+        job.music, job.music_credit = None, ""
         if not names:
             for_job(log, job.id).warning("The music library is empty; rendering without music")
-            job.music = None
             return None
         last = next(
             (j.music for j in reversed(self.state.jobs) if j.id != job.id and j.music), None
         )
-        job.music = self.rng.choice([name for name in names if name != last] or names)
-        if job.music in local:
-            return local[job.music]
-        cached = self.config.cache_dir / "music" / job.music
-        if not cached.exists():
-            assert self.bot
-            self.bot.download_file(remote[job.music].file_id, cached)
-        return cached
+        name = self.rng.choice([name for name in names if name != last] or names)
+        cached = self.config.cache_dir / "music" / name
+        if name in local:
+            path = local[name]
+        else:
+            path = cached
+            try:
+                if not cached.exists() and name in remote:
+                    assert self.bot
+                    self.bot.download_file(remote[name].file_id, cached)
+                elif not cached.exists():
+                    download(listed[name], cached, what="Music download", job_id=job.id)
+            except AutopilotError as exc:  # better without music than no video
+                for_job(log, job.id).warning("Rendering without music: %s", exc)
+                return None
+        title = remote[name].title if name in remote else name
+        title = title[: -len(Path(title).suffix)] if Path(title).suffix in MUSIC_TYPES else title
+        if found := audio.music_source(title):
+            source, exact = found
+            job.music_credit = f"Music: “{exact}” {source.credit}"
+        job.music = name
+        return path

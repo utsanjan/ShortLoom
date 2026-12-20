@@ -13,6 +13,7 @@ HOOK_SECONDS = 1.8
 THUMBNAIL_AT = 0.8
 TAIL = 0.15  # picture after the last spoken word. Short, so the replay starts without a gap
 MUSIC_FADE = 0.2
+MUSIC_EVEN = "loudnorm=I=-16:TP=-2:LRA=11"  # tracks differ by 12 dB, which hides the quiet ones
 MUSIC_TYPES = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"}
 
 
@@ -120,7 +121,7 @@ def _audio_filters(
     if music_input is not None:
         fade_at = max(total - MUSIC_FADE, 0)
         graph.append(
-            f"[{music_input}:a]{stereo},volume={audio.music_volume_db}dB,"
+            f"[{music_input}:a]{MUSIC_EVEN},{stereo},volume={audio.music_volume_db}dB,"
             f"atrim=duration={total:.3f},afade=t=out:st={fade_at:.3f}:d={MUSIC_FADE}[music]"
         )
         layers.append("[music]")

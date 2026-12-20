@@ -13,7 +13,7 @@ from autopilot import github, illustrate, sealing, youtube
 from autopilot.analytics import run_analytics
 from autopilot.errors import AutopilotError, ConfigError
 from autopilot.llm.base import build_client
-from autopilot.models import JobStatus
+from autopilot.models import JobStatus, StoryStatus
 from autopilot.pipeline import STAGES, Pipeline
 from autopilot.render import MUSIC_TYPES
 from autopilot.review_bot import ReviewBot
@@ -120,9 +120,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         folder = cfg.ROOT / "assets" / "music"
         local = sum(p.suffix.lower() in MUSIC_TYPES for p in folder.glob("*"))
         sent = len(State(cfg.ROOT / "state").bot.music)
-        if not local + sent:
-            raise ConfigError("no tracks in assets/music, and none sent to the bot")
-        return f"{local} local, {sent} sent to the bot"
+        listed = sum(len(s.tracks) for s in settings.audio.music) if settings else 0
+        if not local + sent + listed:
+            raise ConfigError("no tracks in settings.yaml or assets/music, or sent to the bot")
+        return f"{listed} listed in settings.yaml, {local} local, {sent} sent to the bot"
 
     def check_upload() -> str:
         mode = cfg.upload_mode()
@@ -167,6 +168,10 @@ def cmd_produce(args: argparse.Namespace) -> int:
     if args.dry_run and stop == "review":
         raise ConfigError("--dry-run never sends to Telegram; use --stop-after render or earlier")
     count = args.count or (1 if args.dry_run else None)
+    open_stories = state.stories_with(StoryStatus.WAITING, StoryStatus.READY)
+    stories_on = config.settings.stories.enabled and stop == "review" and not state.bot.paused
+    if state.bot.auto and stories_on and not open_stories:
+        _scout(pipeline)  # nobody has to choose, so a new story can be used right away
     try:
         jobs = pipeline.produce(stop, count)
     except AutopilotError as exc:

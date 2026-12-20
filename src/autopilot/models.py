@@ -135,6 +135,7 @@ class VideoJob(BaseModel):
     clips: list[str] = []  # b-roll ids, e.g. "coverr_123"
     illustrations: int = 0  # how many scenes show an AI picture
     music: str | None = None
+    music_credit: str = ""
     video_path: str | None = None
     artifact_name: str | None = None
     thumbnail_frame_s: float | None = None
@@ -204,6 +205,7 @@ class MusicTrack(BaseModel):
 class BotState(BaseModel):
     offset: int = 0
     paused: bool = False
+    auto: bool = False  # choose takes and publish without asking me
     awaiting_title_for: str | None = None
     produce_requested: bool = False
     uploads_blocked_until: datetime | None = None

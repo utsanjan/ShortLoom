@@ -7,9 +7,19 @@ import pytest
 from autopilot import pipeline as module
 from autopilot.broll import Shot
 from autopilot.cli import build_parser
+from autopilot.config import MusicSource
 from autopilot.errors import ProviderError
 from autopilot.llm.base import LLMClient
-from autopilot.models import Graphic, JobStatus, Word, YouTubeInfo, now_utc
+from autopilot.models import (
+    Graphic,
+    JobStatus,
+    Story,
+    StoryItem,
+    StoryStatus,
+    Word,
+    YouTubeInfo,
+    now_utc,
+)
 from autopilot.pipeline import Pipeline
 from autopilot.state import State
 from autopilot.voice.base import VoiceTrack
@@ -201,3 +211,98 @@ def test_cli_knows_every_command():
         assert parser.parse_args([command, "--dry-run"]).dry_run
     assert parser.parse_args(["run-job", "ab"]).id == "ab"
     assert parser.parse_args(["render-only", "ab"]).id == "ab"
+
+
+def test_automatic_mode_approves_by_itself(make_pipeline, state, bot):
+    state.bot.auto = True
+    jobs = make_pipeline().produce()
+    assert [job.status for job in jobs] == [JobStatus.APPROVED] * 2
+    assert all(job.approved for job in jobs) and "Going live by itself" in bot.videos[0][1]
+    # What is approved fills the queue, so it doesn't make videos without end.
+    make_pipeline().produce()
+    assert make_pipeline().produce() == []
+
+
+def test_automatic_mode_holds_a_video_with_a_warning(make_pipeline, state, bot, make_job, config):
+    state.bot.auto = True
+    video = config.output_dir / "v.mp4"
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"mp4")
+    job = make_job(
+        JobStatus.RENDERED, video_path="output/v.mp4", cuts=[0, 30], warnings=["Not in the source"]
+    )
+    pipeline = make_pipeline()
+    pipeline.run_job(job)
+    assert job.status == JobStatus.IN_REVIEW and not job.approved
+    assert "waits for you" in bot.messages[-1] and "If approved" in bot.videos[0][1]
+    assert pipeline.queued() == 0  # the next videos go ahead
+    state.bot.auto = False
+    assert pipeline.queued() == 1
+
+
+def test_automatic_mode_chooses_the_oldest_story(make_pipeline, state, config):
+    config.settings.stories.enabled = True
+    item = StoryItem(source="Wikipedia", title="A", url="https://example.com/a")
+    for name in ("First story about a worm", "Second tale of a heist"):
+        state.stories.append(
+            Story(
+                headline=name, items=[item], takes=["One", "Two"], status=StoryStatus.WAITING,
+                source_text="text", source_url=item.url, publisher="Wikipedia",
+            )
+        )  # fmt: skip
+    pipeline = make_pipeline()
+    assert pipeline.new_job() is None  # off: I still have to choose
+    state.bot.auto = True
+    job = pipeline.new_job()
+    assert job.topic.title == "First story about a worm" and job.topic.angle in ("One", "Two")
+    assert [s.status for s in state.stories] == [StoryStatus.USED, StoryStatus.WAITING]
+
+
+def test_listed_music_is_downloaded_once_and_credited(
+    make_pipeline, config, make_job, monkeypatch, llm
+):
+    calls = []
+
+    def fake(url, dest, **kwargs):
+        calls.append(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"mp3")
+
+    monkeypatch.setattr(module, "download", fake)
+    source = MusicSource(credit="Artist (a.com)", url="https://a.com/{title}.mp3", tracks=["A B"])
+    config.settings.audio.music = [source]
+    job, pipeline = make_job(JobStatus.VOICED), make_pipeline()
+    assert pipeline._pick_music(job) == pipeline._pick_music(job)
+    assert calls == ["https://a.com/A%20B.mp3"]
+    assert job.music_credit == "Music: “A B” Artist (a.com)"
+    assert job.music_credit in module.write_metadata(job, config, llm).description
+
+
+def test_music_is_credited_by_name_wherever_it_comes_from(make_pipeline, config, make_job, state):
+    config.settings.audio.music = [
+        MusicSource(credit="Artist", url="https://a.com/{title}.mp3", tracks=["A B"])
+    ]
+    folder = config.assets_dir / "music"
+    folder.mkdir()
+    (folder / "a b.mp3").write_bytes(b"mp3")
+    job = make_job(JobStatus.VOICED)
+    assert make_pipeline()._pick_music(job).parent == folder  # no download
+    assert job.music_credit == "Music: “A B” Artist"
+    (folder / "a b.mp3").rename(folder / "Mine.mp3")
+    config.settings.audio.music = []
+    make_pipeline()._pick_music(job)
+    assert job.music == "Mine.mp3" and job.music_credit == ""
+
+
+def test_a_failed_music_download_does_not_stop_the_video(
+    make_pipeline, config, make_job, monkeypatch
+):
+    def fail(*args, **kwargs):
+        raise ProviderError("down")
+
+    monkeypatch.setattr(module, "download", fail)
+    config.settings.audio.music = [
+        MusicSource(credit="Artist", url="https://a.com/{title}.mp3", tracks=["A"])
+    ]
+    job = make_job(JobStatus.VOICED)
+    assert make_pipeline()._pick_music(job) is None and job.music_credit == ""

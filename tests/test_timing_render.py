@@ -394,6 +394,7 @@ def test_render_command_with_stamps_music_and_logo():
     assert args[args.index("s1.png") - 2] == "3.550"
     assert "[6:a]" in text and "[7:a]" in text and "[8:v]" in text and "[9:a]" in text
     assert "[say][low][effects]amix=inputs=3" in text and "volume=-20" in text
+    assert "[7:a]loudnorm=I=-16" in text  # quiet and loud tracks sound alike
     no_duck = plan(music=Path("m.mp3"), audio=AudioSettings(duck_under_voice=False))
     assert "sidechaincompress" not in graph(build_render_args(no_duck))
 

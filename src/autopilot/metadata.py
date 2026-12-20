@@ -82,7 +82,13 @@ def write_metadata(
         sources.append(f"Source: {story.publisher}, {story.source_url}")
         if story.items[0].url != story.source_url:
             sources.append(f"Seen on {story.items[0].source}: {story.items[0].url}")
-    parts = [meta.description.strip(), "\n".join(sources), " ".join(notes), " ".join(meta.hashtags)]
+    parts = [
+        meta.description.strip(),
+        "\n".join(sources),
+        job.music_credit,
+        " ".join(notes),
+        " ".join(meta.hashtags),
+    ]
     return VideoMetadata(
         title=meta.title.strip(),
         description="\n\n".join(part for part in parts if part),

@@ -10,7 +10,7 @@
 
 **Turns true hacker stories into YouTube Shorts.**<br>
 Free, self-hosted pipeline that writes, voices, and edits,<br>
-then waits for your one-tap Telegram approval before posting.
+then waits for your one-tap Telegram approval, or posts by itself.
 
 </div>
 
@@ -92,11 +92,11 @@ You can skip this and start in manual mode, where the bot sends you each approve
 
 You don't need YouTube's API audit. Until 2 November 2026, videos uploaded by unaudited projects were locked to private, but [YouTube has removed that rule](https://developers.google.com/youtube/v3/revision_history). The default limit is [100 uploads a day](https://developers.google.com/youtube/v3/determine_quota_cost).
 
-## 5. Add music
+## 5. Music
 
-Download 10 to 20 tracks from the [YouTube Audio Library](https://studio.youtube.com/), then send them to your bot as audio files of up to 20 MB each. The bot picks them up the next time `review` runs.
+There's nothing to set up. `config/settings.yaml` lists eight dark, tense tracks by [Kevin MacLeod](https://incompetech.com/music/royalty-free/faq.html). Each one is downloaded when it's first used, and credited in the video's description, because its [license](https://creativecommons.org/licenses/by/4.0/) asks for that. Keep the credit if you edit the description.
 
-For runs on your own computer, you can put tracks in `assets/music/` instead. Git ignores that folder, so GitHub Actions never sees what's in it.
+To add your own, send them to your bot as audio files of up to 20 MB each, or put them in `assets/music/` for runs on your own computer. Git ignores that folder, so GitHub Actions never sees what's in it. Tracks that aren't listed in `settings.yaml` get no credit, so use ones that don't need it, such as those marked "Attribution not required" in the [YouTube Audio Library](https://studio.youtube.com/).
 
 ## 6. Try it
 
@@ -145,6 +145,7 @@ Approved videos go out at your next publish slot. If you add news feeds, set `pu
 | A reply to a story | Uses your own take, or the source you link to |
 | `idea: ...` | Saved, and used before the stories |
 | `/status` | Shows the queue and upcoming publish times |
+| `/auto` | Shows automatic mode, with a button to turn it on or off |
 | `/next` | Makes a video now |
 | `/pause`, `/resume` | Stops or restarts producing and uploading |
 | An audio file | Added to the music library |
@@ -152,6 +153,15 @@ Approved videos go out at your next publish slot. If you add news feeds, set `pu
 | A YouTube link | Manual mode only: links your upload to its stats |
 
 Send links in the order you were sent the videos, because each link goes to the oldest video without one.
+
+### Automatic mode
+
+Send `/auto` to your bot and tap **Turn on**. ShortLoom then picks the stories and takes itself, and publishes at your usual times without asking, up to `max_videos_per_day`. You still get every video on Telegram. It's off until you turn it on, and `/auto` turns it off again.
+
+- A video with a ⚠️ warning still waits for your tap, because nobody else would check it. The next videos go ahead without it.
+- It needs `UPLOAD_MODE=api`. In manual mode, the bot can only send you the files.
+- Uploads stay private until their publish time, so you can still delete one in YouTube Studio before then.
+- YouTube doesn't pay for [mass-produced videos](https://support.google.com/youtube/answer/1311392), and automatic videos carry no opinion you picked yourself. Choosing takes yourself is safer if you want to earn from the channel.
 
 ## When something breaks
 

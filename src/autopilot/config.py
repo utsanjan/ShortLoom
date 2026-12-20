@@ -95,6 +95,14 @@ class VideoSettings(Strict):
     min_seconds: float = 20
 
 
+class MusicSource(Strict):
+    """Tracks by one artist, fetched when needed and credited in the description."""
+
+    credit: str = Field(min_length=3)
+    url: str  # {title} stands for the track's name
+    tracks: list[str] = Field(min_length=1)
+
+
 class AudioSettings(Strict):
     voice_speed: float = Field(1.2, ge=0.8, le=1.3)  # AI voice only
     sound_effects: bool = True
@@ -102,6 +110,15 @@ class AudioSettings(Strict):
     music_volume_db: float = -20
     duck_under_voice: bool = True
     loudnorm_target: float = -14
+    music: list[MusicSource] = []
+
+    def music_source(self, title: str) -> tuple[MusicSource, str] | None:
+        """The listed artist of a track, and the track's exact name."""
+        for source in self.music:
+            for name in source.tracks:
+                if name.casefold() == title.strip().casefold():
+                    return source, name
+        return None
 
 
 class LLMChoice(Strict):

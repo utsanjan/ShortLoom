@@ -210,6 +210,7 @@ def config(tmp_path, channel_data) -> Config:
     shutil.copytree(REPO / "assets" / "fonts", tmp_path / "assets" / "fonts")
     settings = load_settings(REPO)
     settings.stories.enabled = False  # the story tests turn it on
+    settings.audio.music = []  # these would be downloaded
     return Config(
         channel=ChannelConfig.model_validate(channel_data), settings=settings, root=tmp_path
     )
