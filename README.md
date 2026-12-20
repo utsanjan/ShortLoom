@@ -171,6 +171,10 @@ Press releases of the US Justice Department are [in the public domain](https://w
 
 If you add news feeds, it uses them to find stories and takes the facts from the original source. It never uses their images. Sites under `avoid_domains` are never read automatically, because their terms rule out commercial or AI use. Read the terms of the sites you do use before you monetize the channel.
 
+## Privacy
+
+The [privacy policy](PRIVACY.md) explains what ShortLoom can access on your YouTube account, and where that data goes. Google may ask for its link when you set up the sign-in screen.
+
 ## Licenses
 
 ShortLoom is under the [MIT License](LICENSE).
