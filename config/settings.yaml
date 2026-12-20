@@ -42,6 +42,16 @@ stories:
         - "Computer worms"
         - "Cybercrime in India"
         - "Data breaches"
+        - "People convicted of cybercrime"
+        - "Cryptocurrency theft"
+        - "Carding (fraud)"
+        - "Email hacking"
+        - "Email worms"
+        - "Exploit-based worms"
+        - "Ransomware"
+        - "Cyberattack gangs"
+        - "Cyberattacks on the energy sector"
+        - "Hacker groups"
     # For fresh hacks as well, add a feed:
     # - { name: "BleepingComputer", type: rss, url: "https://www.bleepingcomputer.com/feed/" }
     # - { name: "Hacker News", type: hackernews, min_points: 50 }
