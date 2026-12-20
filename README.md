@@ -6,11 +6,11 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2E9E7A)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-4C7DE6?logo=python&logoColor=white)
-![Review on Telegram](https://img.shields.io/badge/Review-Telegram-2A55BE?logo=telegram&logoColor=white)
 ![Made for YouTube Shorts](https://img.shields.io/badge/Made%20for-YouTube%20Shorts-D9733B?logo=youtubeshorts&logoColor=white)
 
 **Turns the day's tech news into YouTube Shorts.**<br>
-It writes, voices and renders each video, and publishes nothing until you tap **Approve** on Telegram.
+Free, self-hosted pipeline that writes, voices, and edits,<br>
+then waits for your one-tap Telegram approval before posting.
 
 </div>
 
