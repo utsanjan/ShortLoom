@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8.2
+ruff>=0.5
+# Static FFmpeg with libass, for machines whose system FFmpeg lacks the `subtitles` filter
+imageio-ffmpeg>=0.5

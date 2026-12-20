@@ -1,0 +1,22 @@
+# secrets
+.env
+token*.json
+client_secret*.json
+
+# generated
+output/
+cache/
+state/
+
+# the user's own media (licensed for use in videos, not for redistribution)
+assets/music/*
+!assets/music/.gitkeep
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
