@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from autopilot.config import Config
 from autopilot.errors import AutopilotError
 from autopilot.llm.base import JSONGenerator, bullets, load_prompt
-from autopilot.models import Topic
+from autopilot.models import StoryStatus, Topic
 from autopilot.state import State
 from autopilot.utils.similarity import content_tokens, max_similarity
 
@@ -59,6 +59,14 @@ def _from_inbox(config: Config, state: State, skipped: list[str]) -> Topic | Non
             continue
         return Topic(title=title, angle=idea.text, source="inbox", source_idea_id=idea.id)
     return None
+
+
+def _from_news(state: State) -> Topic | None:
+    """The oldest story I've picked a take for."""
+    ready = state.stories_with(StoryStatus.READY)
+    if not ready:
+        return None
+    return Topic(title=ready[0].headline, angle=ready[0].take, source="news", story_id=ready[0].id)
 
 
 def _generate(config: Config, state: State, llm: JSONGenerator, rng: random.Random) -> Topic:
@@ -110,10 +118,17 @@ def pick_topic(
     state: State,
     llm: JSONGenerator,
     rng: random.Random | None = None,
-) -> tuple[Topic, list[str]]:
-    """Return the topic, plus messages for me about any ideas that were skipped."""
+) -> tuple[Topic | None, list[str]]:
+    """Return the topic, plus messages for me about any ideas that were skipped.
+
+    With news on, there is no topic until I pick a story: the LLM doesn't know recent events.
+    """
     skipped: list[str] = []
     topic = _from_inbox(config, state, skipped)
+    if topic is None and config.settings.news.enabled:
+        topic = _from_news(state)
+        if topic is None:
+            return None, skipped
     if topic is None:
         topic = _generate(config, state, llm, rng or random.Random())
     if not topic.title.strip():
@@ -128,3 +143,6 @@ def mark_used(topic: Topic, state: State) -> None:
         if idea.id == topic.source_idea_id:
             idea.status = "used"
             state.save_ideas()
+    if story := state.story(topic.story_id):
+        story.status = StoryStatus.USED
+        state.save_stories()

@@ -8,3 +8,18 @@ whisper: { model: "base.en", compute_type: "int8" }
 broll: { provider_order: ["pexels", "pixabay"], min_clip_seconds: 3, prefer_portrait: true }
 dedupe: { similarity_threshold: 0.82 }
 youtube: { privacy_on_upload: "private", use_publish_at: true, made_for_kids: false }
+news:
+  enabled: true              # false: make up topics for the niche instead of using the news
+  max_age_hours: 48
+  stories_per_run: 3         # how many stories can wait for your choice at once
+  min_relevance: 6           # 0 to 10, how much a story matters to the audience
+  publish: "soon"            # "soon": about 30 minutes after upload. "slots": wait for a publish slot
+  sources:
+    - { name: "Hacker News", type: hackernews, min_points: 50 }
+    - { name: "MediaNama", type: rss, url: "https://www.medianama.com/feed/" }
+    - { name: "The Hindu", type: rss, url: "https://www.thehindu.com/sci-tech/technology/feeder/default.rss" }
+    - { name: "BleepingComputer", type: rss, url: "https://www.bleepingcomputer.com/feed/" }
+    - { name: "TechCrunch", type: rss, url: "https://techcrunch.com/feed/" }
+    - { name: "Android Authority", type: rss, url: "https://www.androidauthority.com/feed/" }
+  # Never read automatically, because their terms rule out commercial or AI use.
+  avoid_domains: ["arstechnica.com", "wired.com", "theverge.com", "theregister.com", "nytimes.com"]

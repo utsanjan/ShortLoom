@@ -11,9 +11,18 @@ from typing import Literal
 
 from autopilot.config import Config
 from autopilot.metadata import MAX_TITLE
-from autopilot.models import Idea, JobStatus, MusicTrack, VideoJob, now_utc
+from autopilot.models import (
+    Idea,
+    JobStatus,
+    MusicTrack,
+    NewsStory,
+    StoryStatus,
+    VideoJob,
+    now_utc,
+)
+from autopilot.news import article_to_use
 from autopilot.render import build_shrink_args
-from autopilot.schedule import local_label, next_free_slot, taken_slots
+from autopilot.schedule import local_label, publish_time
 from autopilot.state import State
 from autopilot.telegram import MAX_UPLOAD, Buttons, Telegram
 from autopilot.utils.ffmpeg import run_ffmpeg
@@ -30,8 +39,10 @@ YOUTUBE_LINK = re.compile(
 Kind = Literal[
     "approve", "regen", "title", "reject",
     "command", "idea", "voice", "music", "video_link", "text",
+    "take", "skipstory", "usearticle",
 ]  # fmt: skip
 BUTTON_KINDS = ("approve", "regen", "title", "reject")
+STORY_KINDS = ("take", "skipstory", "usearticle")
 
 
 @dataclass(frozen=True)
@@ -41,6 +52,7 @@ class Action:
     callback_id: str = ""
     extra: str = ""
     unique_id: str = ""
+    reply_to: int | None = None  # the message I replied to
 
 
 def review_buttons(job_id: str) -> Buttons:
@@ -55,7 +67,7 @@ def parse_update(update: dict, chat_id: str) -> Action | None:
     if query := update.get("callback_query"):
         chat = (query.get("message") or {}).get("chat") or {}
         kind, _, job_id = query.get("data", "").partition(":")
-        if str(chat.get("id")) != str(chat_id) or kind not in BUTTON_KINDS:
+        if str(chat.get("id")) != str(chat_id) or kind not in BUTTON_KINDS + STORY_KINDS:
             return None
         return Action(kind, job_id, callback_id=query["id"])  # type: ignore[arg-type]
 
@@ -80,7 +92,8 @@ def parse_update(update: dict, chat_id: str) -> Action | None:
         return Action("idea", match.group(1).strip())
     if match := YOUTUBE_LINK.search(text):
         return Action("video_link", match.group(1))
-    return Action("text", text)
+    reply_to = (message.get("reply_to_message") or {}).get("message_id")
+    return Action("text", text, reply_to=reply_to)
 
 
 def record_failure(job: VideoJob, exc: Exception, state: State, bot: Telegram | None) -> None:
@@ -100,13 +113,17 @@ def send_for_review(
 ) -> None:
     assert job.script and job.metadata
     preview = shrink_for_telegram(video, job)
-    slot = next_free_slot(config.channel.schedule, taken_slots(state), now_utc())
+    slot = publish_time(job, config, state, now_utc())
     caption = (
         f"{job.metadata.title}\n\n"
         f"Format: {job.format_id} · Style: {job.style_id}\n"
-        f"Next open slot: {local_label(slot, config.channel.schedule)}"
+        f"If approved now, live: {local_label(slot, config.channel.schedule)}"
     )
-    bot.send_message(f"📝 {job.topic.title}\n\n{job.script.full_text}")
+    notes = [f"📝 {job.topic.title}", job.script.full_text]
+    if story := state.story(job.topic.story_id):
+        notes.append(f"Check it against {story.publisher}: {story.source_url}")
+    notes += [f"⚠️ {warning}" for warning in job.warnings]
+    bot.send_message("\n\n".join(notes))
     job.telegram_message_id = bot.send_video(preview, caption, review_buttons(job.id))
 
 
@@ -143,6 +160,8 @@ class ReviewBot:
     def apply(self, action: Action) -> None:
         if action.kind in BUTTON_KINDS:
             self._button(action)
+        elif action.kind in STORY_KINDS:
+            self._story_button(action)
         elif action.kind == "command":
             self._command(action.value)
         else:
@@ -181,15 +200,72 @@ class ReviewBot:
             self.bot.set_buttons(job.telegram_message_id, None)
         self.bot.send_message(reply)
 
+    # News stories
+
+    def _story_button(self, action: Action) -> None:
+        story_id, _, number = action.value.partition(":")
+        story = self.state.story(story_id)
+        if story is None or story.status not in (StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE):
+            self.bot.answer_callback(action.callback_id, "That story is closed")
+            return
+        if action.kind == "skipstory":
+            self._close_card(story, StoryStatus.SKIPPED)
+            self.bot.answer_callback(action.callback_id, "Skipped")
+        elif action.kind == "take":
+            if not (number.isdigit() and 1 <= int(number) <= len(story.takes)):
+                return
+            self.bot.answer_callback(action.callback_id, f"Take {number}")
+            self._choose_take(story, story.takes[int(number) - 1])
+        elif item := article_to_use(story, self.config.settings.news.avoid_domains):
+            self.bot.answer_callback(action.callback_id, "Using the article")
+            self._use_source(story, item.url, item.source)
+
+    def _close_card(self, story: NewsStory, status: StoryStatus) -> None:
+        story.status = status
+        self.state.save_stories()
+        if story.message_id:
+            self.bot.set_buttons(story.message_id, None)
+
+    def _request_run(self) -> None:
+        if not self.state.bot.paused:
+            self.state.bot.produce_requested = True
+            self.state.save_bot()
+
+    def _choose_take(self, story: NewsStory, take: str) -> None:
+        story.take = take
+        self._close_card(story, StoryStatus.READY)
+        self._request_run()
+        self.bot.send_message(f"🎬 Next up: {story.headline}\nYour take: {take}")
+
+    def _use_source(self, story: NewsStory, url: str, publisher: str = "") -> None:
+        story.source_url, story.publisher = url, publisher
+        self._close_card(story, StoryStatus.RESOLVING)
+        self._request_run()
+        self.bot.send_message(f"🔎 I'll read that and send you takes for: {story.headline}")
+
+    def _story_reply(self, story: NewsStory, text: str) -> None:
+        if link := re.search(r"https?://[^\s<>]+", text):
+            self._use_source(story, link.group(0))
+        elif story.status == StoryStatus.NEEDS_SOURCE:
+            self.bot.send_message("I need a source first. Reply to the story with a link to one.")
+        elif len(text.split()) < 3:
+            self.bot.send_message("Give me a full sentence, so the script can use it.")
+        else:
+            self._choose_take(story, " ".join(text.split()))
+
     # Messages
 
     def _text(self, action: Action) -> None:
+        for story in self.state.stories_with(StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE):
+            if action.reply_to and story.message_id == action.reply_to:
+                self._story_reply(story, action.value)
+                return
         job = self.state.job(self.state.bot.awaiting_title_for or "")
         if job is None or job.metadata is None or job.status != JobStatus.IN_REVIEW:
             self.state.bot.awaiting_title_for = None
             self.bot.send_message(
                 "I didn't understand that. Start a message with “idea:” to save a topic, "
-                "or use /status, /pause, /resume or /next."
+                "reply to a story card, or use /status, /pause, /resume or /next."
             )
             return
         title = " ".join(action.value.split())
@@ -294,5 +370,10 @@ class ReviewBot:
         for job in sorted(scheduled, key=lambda j: j.youtube.publish_at or now_utc()):
             when = local_label(job.youtube.publish_at, self.config.channel.schedule)  # type: ignore[arg-type]
             lines.append(f"• {when}: {job.metadata.title if job.metadata else job.topic.title}")
+        if choices := self.state.stories_with(StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE):
+            lines.append(f"Stories waiting for you: {len(choices)}")
+        for job in self.state.with_status(*JobStatus):
+            if job.error:
+                lines.append(f"⚠️ {job.id}: {job.error}")
         lines.append(f"Ideas waiting: {sum(i.status == 'new' for i in self.state.ideas)}")
         return "\n".join(lines)

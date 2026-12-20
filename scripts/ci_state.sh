@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Keep state/ on its own branch, apart from the code.
+# Keep the encrypted state on its own branch, apart from the code. The branch is checked out at
+# sealed/, and holds a single commit: encrypted files don't compress, so history would only bloat.
 #   ci_state.sh ensure   create the empty `state` branch if it doesn't exist
-#   ci_state.sh commit   commit and push state/
+#   ci_state.sh commit   push sealed/ if it changed
 set -euo pipefail
 
 git config --global user.name "github-actions[bot]"
@@ -10,23 +11,24 @@ git config --global user.email "41898282+github-actions[bot]@users.noreply.githu
 case "${1:-}" in
   ensure)
     if [ -z "$(git ls-remote --heads origin state)" ]; then
-      commit=$(git commit-tree "$(git mktree </dev/null)" -m "Start state")
-      git push origin "$commit:refs/heads/state"
+      commit=$(git commit-tree "$(git mktree </dev/null)" -m "Encrypted state")
+      git push -q origin "$commit:refs/heads/state"
     fi
     ;;
   commit)
-    cd state
+    cd sealed
     git add -A
     if git diff --cached --quiet; then
       echo "State is unchanged"
       exit 0
     fi
-    git commit -qm "Update state (${GITHUB_WORKFLOW:-local} ${GITHUB_RUN_ID:-})"
-    for attempt in 1 2 3 4 5; do
-      if git pull -q --rebase origin state && git push -q origin HEAD:state; then
+    base=$(git rev-parse HEAD)
+    git commit -q --amend --reset-author -m "Encrypted state"
+    for attempt in 1 2 3 4; do
+      # The lease refuses to overwrite a state that another run saved in the meantime.
+      if git push -q --force-with-lease="state:$base" origin HEAD:state; then
         exit 0
       fi
-      git rebase --abort 2>/dev/null || true
       sleep $((attempt * 3))
     done
     echo "::error::Could not push the state branch"

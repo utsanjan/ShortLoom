@@ -13,7 +13,7 @@ from typing import Protocol, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from autopilot.config import LLMChoice, LLMSettings
-from autopilot.errors import AutopilotError, ProviderError
+from autopilot.errors import AutopilotError, LLMError
 from autopilot.utils.logging import for_job
 
 log = logging.getLogger(__name__)
@@ -60,7 +60,7 @@ class LLMClient:
             except AutopilotError as exc:
                 for_job(log, job_id).warning("LLM provider %s gave up: %s", provider.name, exc)
                 failures.append(f"{provider.name}: {exc}")
-        raise ProviderError("No LLM provider gave a usable answer. " + " | ".join(failures))
+        raise LLMError("No LLM provider gave a usable answer. " + " | ".join(failures))
 
     def _ask(
         self,
@@ -94,7 +94,7 @@ class LLMClient:
             for_job(log, job_id).info(
                 "%s answer %d/%d rejected: %s", provider.name, attempt, MAX_TRIES, problems
             )
-        raise ProviderError(f"no valid answer in {MAX_TRIES} tries ({'; '.join(problems[:3])})")
+        raise LLMError(f"no valid answer in {MAX_TRIES} tries ({'; '.join(problems[:3])})")
 
 
 def build_client(settings: LLMSettings) -> LLMClient:

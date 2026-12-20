@@ -8,11 +8,12 @@ import sys
 from collections.abc import Callable
 
 from autopilot import config as cfg
-from autopilot import github, youtube
+from autopilot import github, sealing, youtube
 from autopilot.analytics import run_analytics
 from autopilot.errors import AutopilotError, ConfigError
 from autopilot.llm.base import build_client
 from autopilot.models import JobStatus
+from autopilot.news import Scout, card_text, collect
 from autopilot.pipeline import STAGES, Pipeline
 from autopilot.render import MUSIC_TYPES
 from autopilot.review_bot import ReviewBot
@@ -20,7 +21,7 @@ from autopilot.state import State
 from autopilot.telegram import Telegram
 from autopilot.uploader import upload_due
 from autopilot.utils.ffmpeg import find_ffmpeg
-from autopilot.utils.logging import redact, setup_logging
+from autopilot.utils.logging import in_public_ci, redact, setup_logging
 from autopilot.voice.kokoro_tts import KokoroVoice
 
 
@@ -88,6 +89,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             raise ConfigError(f"missing from assets/fonts: {', '.join(sorted(missing))}")
         return "found"
 
+    def check_news() -> str:
+        if settings is None:
+            raise ConfigError("settings.yaml has to be valid first")
+        if not settings.news.enabled:
+            return "off"
+        found = {item.source for item in collect(settings.news)}
+        if quiet := [s.name for s in settings.news.sources if s.name not in found]:
+            raise ConfigError(f"nothing recent from {', '.join(quiet)}")
+        return f"{len(found)} sources working"
+
     def check_music() -> str:
         folder = cfg.ROOT / "assets" / "music"
         local = sum(p.suffix.lower() in MUSIC_TYPES for p in folder.glob("*"))
@@ -107,6 +118,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         ("settings.yaml", check_settings),
         ("FFmpeg", find_ffmpeg),
         ("Fonts", check_fonts),
+        ("News", check_news),
         ("Music", check_music),
         ("LLM (primary)", lambda: check_llm("primary")),
         ("LLM (fallback)", lambda: check_llm("fallback")),
@@ -131,7 +143,9 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_produce(args: argparse.Namespace) -> int:
     config = cfg.load_config()
-    pipeline = _pipeline(config, _state(config), args.dry_run)
+    state = _state(config)
+    state.compact()
+    pipeline = _pipeline(config, state, args.dry_run)
     stop = args.stop_after or ("render" if args.dry_run else "review")
     if args.dry_run and stop == "review":
         raise ConfigError("--dry-run never sends to Telegram; use --stop-after render or earlier")
@@ -143,16 +157,65 @@ def cmd_produce(args: argparse.Namespace) -> int:
             pipeline.bot.send_message(f"⚠️ Couldn't start a new video: {redact(str(exc))[:300]}")
         raise
     for job in jobs:
-        print(f"{job.id}  {job.status:<10} {job.format_id:<15} {job.topic.title}")
+        title = "" if in_public_ci() else job.topic.title
+        print(f"{job.id}  {job.status:<10} {job.format_id:<15} {title}".rstrip())
         if job.error:
-            print(f"          {job.error}")
+            print("          Failed. Send /status to the bot for details.")
+            if not in_public_ci():
+                print(f"          {job.error}")
         if stop == "script" and job.script:
             print(job.script.model_dump_json(indent=2))
         elif args.dry_run and job.video_path:
             print(f"          {job.video_path}")
     if not jobs:
         print("Nothing to produce.")
+    if config.settings.news.enabled and stop == "review" and not pipeline.state.bot.paused:
+        _scout(pipeline)
     return 1 if any(job.error for job in jobs) else 0
+
+
+def _scout(pipeline: Pipeline) -> None:
+    """Offer new stories. A problem here must not fail the videos that were just made."""
+    full = pipeline.queued() >= pipeline.config.channel.schedule.produce_ahead
+    scout = Scout(pipeline.config, pipeline.state, pipeline.llm, pipeline.bot)
+    try:
+        print(f"Sent {len(scout.run(queue_full=full))} stories for you to choose from.")
+    except AutopilotError as exc:
+        print("Could not look for stories.")
+        if pipeline.bot:
+            pipeline.bot.send_message(f"⚠️ Couldn't look for stories: {redact(str(exc))[:300]}")
+
+
+def cmd_news(args: argparse.Namespace) -> int:
+    if args.headlines:
+        items = collect(cfg.load_settings().news)
+        for item in items:
+            print(f"{item.published:%d %b %H:%M}  {item.source:<18} {item.title}")
+        print(f"\n{len(items)} headlines")
+        return 0
+    config = cfg.load_config()
+    bot = None if args.dry_run else Telegram.from_env()
+    state = _state(config, read_only=args.dry_run)
+    for story in Scout(config, state, build_client(config.settings.llm), bot).run():
+        print(f"{story.id}  {story.status}" if in_public_ci() else f"{card_text(story)}\n")
+    return 0
+
+
+def cmd_new_key(args: argparse.Namespace) -> int:
+    print(sealing.new_key())
+    return 0
+
+
+def cmd_unseal(args: argparse.Namespace) -> int:
+    sealing.unseal(cfg.ROOT)
+    return 0
+
+
+def cmd_seal(args: argparse.Namespace) -> int:
+    changed = sealing.seal_state(cfg.ROOT)
+    videos = sealing.seal_videos(cfg.ROOT)
+    print(f"State {'changed' if changed else 'is unchanged'}; encrypted {videos} videos.")
+    return 0
 
 
 def cmd_review(args: argparse.Namespace) -> int:
@@ -198,7 +261,7 @@ def cmd_run_job(args: argparse.Namespace) -> int:
     if job.status == JobStatus.FAILED:
         pipeline.retry_failed(job)
     pipeline.run_job(job, "render" if args.dry_run else "review")
-    print(f"{job.id}  {job.status}  {job.error or ''}".rstrip())
+    print(f"{job.id}  {job.status}  {'' if in_public_ci() else job.error or ''}".rstrip())
     return 1 if job.error else 0
 
 
@@ -225,6 +288,11 @@ def build_parser() -> argparse.ArgumentParser:
     produce = add("produce", cmd_produce, "make videos and send them for review")
     produce.add_argument("--stop-after", choices=STAGES, help="stop once this stage is done")
     produce.add_argument("--count", type=int, help="make exactly this many")
+    news = add("news", cmd_news, "look for news stories and send them to you")
+    news.add_argument("--headlines", action="store_true", help="only list what the feeds have")
+    add("new-key", cmd_new_key, "make an encryption key for AUTOPILOT_KEY")
+    add("unseal", cmd_unseal, "CI only: decrypt the saved state")
+    add("seal", cmd_seal, "CI only: encrypt the state and the videos")
     add("review", cmd_review, "read Telegram button presses and messages")
     add("upload-due", cmd_upload_due, "send out approved videos")
     add("analytics", cmd_analytics, "pull stats and send the weekly summary")
@@ -239,5 +307,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except AutopilotError as exc:
-        print(f"Error: {redact(str(exc))}", file=sys.stderr)
+        hide = in_public_ci() and not exc.public
+        message = f"{type(exc).__name__} (details hidden in public logs)" if hide else str(exc)
+        print(f"Error: {redact(message)}", file=sys.stderr)
         return 1

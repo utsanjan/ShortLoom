@@ -7,6 +7,7 @@ from pathlib import Path
 
 from autopilot.config import env, require_env
 from autopilot.errors import ProviderError
+from autopilot.sealing import decrypt
 from autopilot.utils.retry import download, request
 
 API = "https://api.github.com"
@@ -22,6 +23,7 @@ def can_use_api() -> bool:
 
 
 def fetch_from_artifact(artifact: str, file_name: str, dest: Path, job_id: str) -> Path:
+    """Download and decrypt one video."""
     repo = require_env("GITHUB_REPOSITORY")[0]
     response = request(
         "GET",
@@ -45,7 +47,7 @@ def fetch_from_artifact(artifact: str, file_name: str, dest: Path, job_id: str) 
             member = next((n for n in bundle.namelist() if Path(n).name == file_name), None)
             if member is None:
                 raise ProviderError(f"Artifact {artifact} has no {file_name}")
-            dest.write_bytes(bundle.read(member))
+            dest.write_bytes(decrypt(bundle.read(member)))
     finally:
         archive.unlink(missing_ok=True)
     return dest

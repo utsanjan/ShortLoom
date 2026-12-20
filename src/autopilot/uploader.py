@@ -15,7 +15,7 @@ from autopilot.config import Config, upload_mode
 from autopilot.errors import AutopilotError, ProviderError, QuotaExceeded
 from autopilot.models import JobStatus, VideoJob, now_utc
 from autopilot.review_bot import record_failure, shrink_for_telegram
-from autopilot.schedule import local_label, next_free_slot, taken_slots
+from autopilot.schedule import local_label, publish_time
 from autopilot.state import State
 from autopilot.telegram import Telegram
 from autopilot.utils.logging import for_job
@@ -133,7 +133,7 @@ def locate_video(job: VideoJob, config: Config) -> Path:
     if job.artifact_name and github.can_use_api():
         dest = config.output_dir / job.id / f"{job.id}.mp4"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        return github.fetch_from_artifact(job.artifact_name, dest.name, dest, job.id)
+        return github.fetch_from_artifact(job.artifact_name, f"{dest.name}.enc", dest, job.id)
     raise AutopilotError("The rendered video file is missing")
 
 
@@ -180,7 +180,7 @@ def upload_due(config: Config, state: State, bot: Telegram, dry_run: bool = Fals
     for job in approved:
         logger = for_job(log, job.id)
         try:
-            slot = next_free_slot(config.channel.schedule, taken_slots(state), now)
+            slot = publish_time(job, config, state, now)
             if dry_run:
                 logger.info("Dry run: would upload (%s) for %s", mode, slot.isoformat())
                 continue

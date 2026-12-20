@@ -15,7 +15,7 @@ from autopilot.config import Config, VisualStyle, env
 from autopilot.errors import AutopilotError
 from autopilot.llm.base import JSONGenerator
 from autopilot.metadata import write_metadata
-from autopilot.models import JobStatus, VideoJob, now_utc
+from autopilot.models import JobStatus, NewsStory, VideoJob, now_utc
 from autopilot.render import (
     CROSSFADE,
     HOOK_SECONDS,
@@ -29,7 +29,12 @@ from autopilot.render import (
     space_cuts,
 )
 from autopilot.review_bot import record_failure, send_for_review
-from autopilot.scriptwriter import choose_format_and_style, resize_script, write_script
+from autopilot.scriptwriter import (
+    choose_format_and_style,
+    news_warnings,
+    resize_script,
+    write_script,
+)
 from autopilot.state import State
 from autopilot.telegram import Telegram
 from autopilot.transcribe import align, match_ratio, scene_boundaries, transcribe
@@ -126,16 +131,22 @@ class Pipeline:
             if count is None and enough and not (requested and not handled):
                 break
             job = self.new_job()
+            if job is None:
+                log.info("No story is ready; waiting for a choice on Telegram")
+                break
             self.run_job(job, stop_after)
             handled.append(job)
         return handled
 
-    def new_job(self) -> VideoJob:
+    def new_job(self) -> VideoJob | None:
+        """Start a job, or return None when I still have to pick a news story."""
         topic, skipped = topics.pick_topic(self.config, self.state, self.llm, self.rng)
         for message in skipped:
             log.info(message)
             if self.bot:
                 self.bot.send_message(message)
+        if topic is None:
+            return None
         format_id, style_id = choose_format_and_style(self.config, self.state, self.rng)
         job = VideoJob(
             topic=topic,
@@ -219,6 +230,9 @@ class Pipeline:
         job.script = write_script(job, self.config, self.state, self.llm)
         return True
 
+    def _story(self, job: VideoJob) -> NewsStory | None:
+        return self.state.story(job.topic.story_id)
+
     def _voice(self, job: VideoJob) -> bool:
         assert job.script
         if job.voice_mode == "own":
@@ -287,7 +301,10 @@ class Pipeline:
 
     def _render(self, job: VideoJob) -> bool:
         self.render_video(job)
-        job.metadata = write_metadata(job, self.config, self.llm)
+        story = self._story(job)
+        job.metadata = write_metadata(job, self.config, self.llm, story)
+        if story and job.script:
+            job.warnings = news_warnings(job.script, story)
         return True
 
     def _review(self, job: VideoJob) -> bool:
@@ -306,6 +323,7 @@ class Pipeline:
     def render_video(self, job: VideoJob) -> Path:
         if not (job.script and job.words and job.cuts and self._exists(job.voice_path)):
             raise AutopilotError(f"Job {job.id} has no voice track to render")
+        story = self._story(job)
         config, style, folder = self.config, self._style(job), self._folder(job)
         fonts = config.assets_dir / "fonts"
         font = fonts / f"{style.font}.ttf"
@@ -320,6 +338,7 @@ class Pipeline:
             build_ass(
                 job.words, job.script.lines, job.cuts, style, font,
                 config.settings.video, label_from=HOOK_SECONDS,
+                credit=f"Source: {story.publisher}" if story else "",
             ),
             encoding="utf-8",
         )  # fmt: skip

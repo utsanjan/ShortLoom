@@ -35,8 +35,9 @@ class JobStatus(StrEnum):
 class Topic(BaseModel):
     title: str
     angle: str = ""
-    source: Literal["inbox", "generated", "analytics"] = "generated"
+    source: Literal["inbox", "generated", "analytics", "news"] = "generated"
     source_idea_id: str | None = None
+    story_id: str | None = None
 
 
 class Scene(BaseModel):
@@ -108,6 +109,7 @@ class VideoJob(BaseModel):
     youtube: YouTubeInfo = YouTubeInfo()
     telegram_message_id: int | None = None
     approved: bool = False
+    warnings: list[str] = []  # things for me to check before approving
     attempts: int = 0
     error: str | None = None
 
@@ -117,6 +119,42 @@ class Idea(BaseModel):
     text: str
     created_at: datetime = Field(default_factory=now_utc)
     status: Literal["new", "used", "skipped"] = "new"
+
+
+class NewsItem(BaseModel):
+    """One headline from one source."""
+
+    source: str
+    title: str
+    url: str
+    summary: str = ""
+    published: datetime
+
+
+class StoryStatus(StrEnum):
+    NEEDS_SOURCE = "NEEDS_SOURCE"  # no original source found; waiting for me
+    RESOLVING = "RESOLVING"  # I chose a source; the next run reads it
+    WAITING = "WAITING"  # waiting for me to pick a take
+    READY = "READY"  # I picked a take; the next run makes the video
+    USED = "USED"
+    SKIPPED = "SKIPPED"
+    EXPIRED = "EXPIRED"
+
+
+class NewsStory(BaseModel):
+    id: str = Field(default_factory=short_id)
+    created_at: datetime = Field(default_factory=now_utc)
+    status: StoryStatus = StoryStatus.NEEDS_SOURCE
+    headline: str
+    why: str = ""
+    items: list[NewsItem]
+    source_url: str | None = None
+    publisher: str = ""
+    source_text: str = ""
+    summary: str = ""
+    takes: list[str] = []
+    take: str = ""  # the one I chose, or my own
+    message_id: int | None = None
 
 
 class MusicTrack(BaseModel):

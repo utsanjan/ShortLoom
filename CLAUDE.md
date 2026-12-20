@@ -6,7 +6,9 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
 
 - Never publish without the owner's approval. Only jobs with status `APPROVED` may be uploaded.
 - Keep variety: never repeat a format twice in a row, and reject topics too close to past ones.
-- Every script includes one of the owner's takes, from `persona.opinions` or their idea note.
+- Every script includes one of the owner's takes: the one they picked for a news story, `persona.opinions`, or their idea note.
+- News scripts use only facts from the source text. Never read `avoid_domains` automatically.
+- The repo is public. Never commit or log channel settings, scripts, titles, ideas or unencrypted videos.
 - Use only Pexels/Pixabay footage, the owner's own music and OFL fonts.
 - Set `containsSyntheticMedia` whenever the voice or visuals are AI.
 - No fake experts. No medical, legal or individual financial advice.
@@ -19,12 +21,15 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
     pytest -m e2e        # renders real videos with the real models
     ruff check src tests scripts && ruff format src tests scripts
     python -m autopilot check
-    python -m autopilot produce --dry-run --stop-after script
+    python -m autopilot news --headlines
 
 ## How it fits together
 
 - `pipeline.py` moves a job through `script → voice → render → review`. Status is saved after each stage, and a resumed job rewinds if its files are gone, because CI runners start empty.
-- `state/` is JSON on the `state` branch in CI, and git-ignored on `main`. All writes go through `State`.
+- `news.py` collects headlines, asks the LLM which matter, traces each to its original source and sends a card. A story becomes a job only after the owner picks a take (`READY`).
+- `facts.py` checks numbers, names and copied wording against the source. Wrong numbers are rejected; unknown names become warnings on the review message.
+- `state/` is plain JSON locally, and git-ignored. In CI, `sealing.py` stores it as one encrypted file on the `state` branch, checked out at `sealed/`. All writes go through `State`.
+- In CI, log arguments that are text are hidden. An error's message is shown only if its class sets `public = True`.
 - `LLMClient.generate_json` validates, retries with the problems listed, then tries the fallback provider. Content rules belong in a `check` function, not only in the prompt.
 - Errors meant for the owner subclass `AutopilotError`. Job errors and logs pass through `redact`, because some APIs put the key in the URL and the state branch may be public.
 - FFmpeg needs the `subtitles` filter, which Homebrew's default build lacks. `find_ffmpeg` falls back to the copy from `imageio-ffmpeg`.
@@ -33,4 +38,7 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
 
 - Groq retired its free Llama models in August 2026, so the fallback is `openai/gpt-oss-120b`.
 - Since 2 November 2026, YouTube no longer locks uploads from unaudited API projects to private. `UPLOAD_MODE=api` works without the audit. Uploads have their own limit of 100 a day.
+- Topics come from six news sources by default, with a take picked by the owner. Set `news.enabled: false` for the plan's generated topics.
+- State and videos are encrypted, and the real `channel.yaml` is git-ignored and stored as a secret, because the repo is public.
+- News videos publish about 30 minutes after approval instead of waiting for a slot.
 - Music can also be sent to the bot, since tracks in `assets/music/` are git-ignored and never reach CI.

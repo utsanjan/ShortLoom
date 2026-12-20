@@ -36,4 +36,6 @@ $takes
 Recent closing lines to avoid:
 $recent_ctas
 
+$facts
+
 $extra

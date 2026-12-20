@@ -8,11 +8,11 @@ import pytest
 
 from autopilot import broll
 from autopilot.llm.base import LLMClient
-from autopilot.models import JobStatus
+from autopilot.models import JobStatus, NewsItem, NewsStory, StoryStatus, now_utc
 from autopilot.pipeline import Pipeline
 from autopilot.utils.ffmpeg import find_ffmpeg, run_ffmpeg
 from autopilot.voice.kokoro_tts import KokoroVoice
-from conftest import REPO, SCRIPT, FakeProvider
+from conftest import OPINION, REPO, SCRIPT, FakeProvider
 
 pytestmark = pytest.mark.e2e
 
@@ -45,6 +45,17 @@ def test_renders_a_real_video(config, state, bot, monkeypatch, style):
     monkeypatch.setattr(broll, "_simpler_queries", lambda *a: [])
     (REPO / "cache" / "broll").mkdir(parents=True, exist_ok=True)
 
+    story = NewsStory(
+        headline="Copying lists",
+        items=[NewsItem(source="A", title="t", url="https://a.com", published=now_utc())],
+        publisher="Python docs",
+        source_url="https://docs.python.org",
+        source_text="lists " * 90,
+        take=OPINION,
+        status=StoryStatus.READY,
+    )
+    state.stories = [story]
+    config.settings.news.enabled = True
     short = {**SCRIPT, "lines": SCRIPT["lines"][:3], "take_line": 0}
     llm = Lenient([FakeProvider(ScriptDraft=short)])
     try:
@@ -55,6 +66,9 @@ def test_renders_a_real_video(config, state, bot, monkeypatch, style):
         (REPO / "cache" / "broll" / "pexels_test.mp4").unlink(missing_ok=True)
 
     assert job.status == JobStatus.IN_REVIEW, job.error
+    assert story.status == StoryStatus.USED and "Python docs" in job.metadata.description
+    captions = (config.output_dir / job.id / "captions.ass").read_text()
+    assert "Source: Python docs" in captions
     video = config.root / job.video_path
     probe = subprocess.run([find_ffmpeg(), "-i", str(video)], capture_output=True, text=True).stderr
     assert "1080x1920" in probe and "30 fps" in probe and "aac" in probe

@@ -22,6 +22,8 @@ MAX_WAIT = 60.0
 
 
 class RetryableError(Exception):
+    public = True
+
     def __init__(self, message: str, wait: float | None = None):
         super().__init__(message)
         self.wait = wait
@@ -43,7 +45,7 @@ def with_retry(
         try:
             return func()
         except RetryableError as exc:
-            logger.warning("%s failed (attempt %d/%d): %s", what, attempt, attempts, exc)
+            logger.warning(f"{what} failed (attempt %d/%d): %s", attempt, attempts, exc)
             if attempt == attempts:
                 raise ProviderError(redact(f"{what} failed: {exc}")) from exc
             delay = exc.wait if exc.wait is not None else base_delay * 2 ** (attempt - 1)
@@ -74,14 +76,14 @@ def request(
         try:
             response = requests.request(method, url, timeout=timeout, **kwargs)
         except (requests.ConnectionError, requests.Timeout) as exc:
-            raise RetryableError(redact(str(exc))) from exc
+            raise RetryableError(type(exc).__name__) from exc  # the full text has the URL
         if response.status_code in RETRY_STATUSES:
             raise RetryableError(
                 f"HTTP {response.status_code}: {response.text[:200]}", _retry_after(response)
             )
         if not response.ok:
             detail = redact(response.text[:300])
-            for_job(log, job_id).error("%s: HTTP %d: %s", what, response.status_code, detail)
+            for_job(log, job_id).error(f"{what}: HTTP %d: %s", response.status_code, detail)
             raise ProviderError(f"{what} failed: HTTP {response.status_code}: {detail}")
         return response
 

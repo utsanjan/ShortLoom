@@ -107,7 +107,13 @@ def isolated(monkeypatch):
     """No real keys, no waiting, and no network."""
     from autopilot.utils.logging import SECRET_VARS
 
-    for name in (*SECRET_VARS, "UPLOAD_MODE", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"):
+    for name in (
+        *SECRET_VARS,
+        "UPLOAD_MODE",
+        "GITHUB_REPOSITORY",
+        "GITHUB_RUN_ID",
+        "GITHUB_ACTIONS",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
 
@@ -119,7 +125,7 @@ def isolated(monkeypatch):
 
 @pytest.fixture
 def channel_data() -> dict:
-    data = yaml.safe_load((REPO / "config" / "channel.yaml").read_text())
+    data = yaml.safe_load((REPO / "config" / "channel.example.yaml").read_text())
     data["channel"].update(name="Test", niche="Python tips", audience="students")
     data["persona"].update(tone="blunt", opinions=[OPINION, "Type hints are worth it"])
     return data
@@ -129,10 +135,10 @@ def channel_data() -> dict:
 def config(tmp_path, channel_data) -> Config:
     shutil.copytree(REPO / "prompts", tmp_path / "prompts")
     shutil.copytree(REPO / "assets" / "fonts", tmp_path / "assets" / "fonts")
+    settings = load_settings(REPO)
+    settings.news.enabled = False  # the news tests turn it on
     return Config(
-        channel=ChannelConfig.model_validate(channel_data),
-        settings=load_settings(REPO),
-        root=tmp_path,
+        channel=ChannelConfig.model_validate(channel_data), settings=settings, root=tmp_path
     )
 
 
@@ -161,7 +167,7 @@ def make_job(state):
     def make(status, **fields) -> VideoJob:
         job = VideoJob(
             **{
-                "format_id": "myth_vs_fact",
+                "format_id": "what_it_means",
                 "style_id": "bold_yellow",
                 "topic": Topic(title="Copying lists"),
                 "script": Script(

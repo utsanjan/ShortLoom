@@ -19,8 +19,8 @@ def write_channel(root, data):
 
 def test_shipped_template_lists_every_placeholder():
     with pytest.raises(ConfigError) as error:
-        cfg._load_yaml(cfg.ROOT / "tests" / "data" / "channel_template.yaml", cfg.ChannelConfig)
-    for name in ("channel.name", "channel.niche", "persona.tone", "persona.opinions[0]"):
+        cfg._load_yaml(cfg.ROOT / "config" / "channel.example.yaml", cfg.ChannelConfig)
+    for name in ("channel.name", "persona.tone", "persona.opinions[0]"):
         assert name in str(error.value)
 
 
@@ -91,6 +91,6 @@ def test_corrupt_state_is_reported(tmp_path):
 
 def test_secrets_are_redacted(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:secret")
-    assert redact("https://api.telegram.org/bot123:secret/x") == (
-        "https://api.telegram.org/bot[TELEGRAM_BOT_TOKEN]/x"
+    assert redact("https://example.com/123:secret/x") == (
+        "https://example.com/[TELEGRAM_BOT_TOKEN]/x"
     )

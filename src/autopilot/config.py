@@ -137,6 +137,29 @@ class YouTubeSettings(Strict):
         return self
 
 
+class NewsSource(Strict):
+    name: str
+    type: Literal["rss", "hackernews"] = "rss"
+    url: str = ""
+    min_points: int = 0  # Hacker News only
+
+    @model_validator(mode="after")
+    def _feeds_need_a_url(self) -> NewsSource:
+        if self.type == "rss" and not self.url.startswith("http"):
+            raise ValueError(f"news source {self.name!r} needs a feed url")
+        return self
+
+
+class NewsSettings(Strict):
+    enabled: bool = False
+    max_age_hours: float = Field(48, gt=0)
+    stories_per_run: int = Field(3, ge=1, le=5)
+    min_relevance: int = Field(6, ge=0, le=10)
+    publish: Literal["soon", "slots"] = "soon"
+    sources: list[NewsSource] = []
+    avoid_domains: list[str] = []
+
+
 class Settings(Strict):
     video: VideoSettings = VideoSettings()
     audio: AudioSettings = AudioSettings()
@@ -145,6 +168,7 @@ class Settings(Strict):
     broll: BrollSettings = BrollSettings()
     dedupe: DedupeSettings = DedupeSettings()
     youtube: YouTubeSettings = YouTubeSettings()
+    news: NewsSettings = NewsSettings()
 
 
 class Config(BaseModel):
@@ -199,7 +223,10 @@ def _load_yaml(path: Path, model: type[BaseModel]) -> Any:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise ConfigError(f"{path.name}: file not found at {path}") from exc
+        hint = ""
+        if path.name == "channel.yaml":
+            hint = ". Copy config/channel.example.yaml to config/channel.yaml and fill it in"
+        raise ConfigError(f"{path.name}: file not found at {path}{hint}") from exc
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path.name}: not valid YAML: {exc}") from exc
     if not isinstance(data, dict):

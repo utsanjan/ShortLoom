@@ -6,9 +6,9 @@ from collections import Counter
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from autopilot.config import Schedule
+from autopilot.config import Config, Schedule
 from autopilot.errors import AutopilotError
-from autopilot.models import JobStatus
+from autopilot.models import JobStatus, VideoJob
 from autopilot.state import State
 
 LEAD = timedelta(minutes=30)  # time YouTube needs to process the upload
@@ -34,6 +34,19 @@ def next_free_slot(schedule: Schedule, taken: list[datetime], now: datetime) -> 
             if slot >= now + LEAD and slot not in used:
                 return slot
     raise AutopilotError(f"No free publish slot in the next {HORIZON_DAYS} days")
+
+
+def publish_time(job: VideoJob, config: Config, state: State, now: datetime) -> datetime:
+    """News goes out as soon as YouTube has processed it. Everything else waits for a slot."""
+    schedule, taken = config.channel.schedule, taken_slots(state)
+    if job.topic.source == "news" and config.settings.news.publish == "soon":
+        soon = now + LEAD
+        soon = soon.replace(second=0, microsecond=0) + timedelta(minutes=-soon.minute % 5 or 5)
+        day = soon.astimezone(ZoneInfo(schedule.timezone)).date()
+        same_day = [t for t in taken if t.astimezone(ZoneInfo(schedule.timezone)).date() == day]
+        if len(same_day) < schedule.max_videos_per_day:
+            return soon
+    return next_free_slot(schedule, taken, now)
 
 
 def local_label(moment: datetime, schedule: Schedule) -> str:

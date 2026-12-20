@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 
 from autopilot.config import Config
+from autopilot.facts import unsupported_numbers
 from autopilot.llm.base import JSONGenerator, load_prompt
-from autopilot.models import VideoJob, VideoMetadata
+from autopilot.models import NewsStory, VideoJob, VideoMetadata
 
 MAX_TITLE = 70
 MAX_TAG_CHARS = 450  # YouTube allows 500, counting separators and quotes
@@ -38,8 +39,20 @@ def _limit_tags(tags: list[str]) -> list[str]:
     return kept
 
 
-def write_metadata(job: VideoJob, config: Config, llm: JSONGenerator) -> VideoMetadata:
+def write_metadata(
+    job: VideoJob, config: Config, llm: JSONGenerator, story: NewsStory | None = None
+) -> VideoMetadata:
     assert job.script
+    script = job.script.full_text
+
+    def check(meta: VideoMetadata) -> list[str]:
+        problems = metadata_problems(meta)
+        if story:
+            known = f"{script} {story.source_text}"
+            extra = unsupported_numbers(f"{meta.title} {meta.description}", known)
+            problems += [f"{number} is not in the script or its source" for number in extra]
+        return problems
+
     channel = config.channel.channel
     meta = llm.generate_json(
         load_prompt(
@@ -48,20 +61,25 @@ def write_metadata(job: VideoJob, config: Config, llm: JSONGenerator) -> VideoMe
             channel=channel.name,
             niche=channel.niche,
             audience=channel.audience,
-            script=job.script.full_text,
+            script=script,
         ),
         VideoMetadata,
-        check=metadata_problems,
+        check=check,
         job_id=job.id,
     )
-    sources = {"pexels": "Pexels", "pixabay": "Pixabay"}
-    credits = sorted({sources[clip.split("_")[0]] for clip in job.clips})
+    libraries = {"pexels": "Pexels", "pixabay": "Pixabay"}
+    credits = sorted({libraries[clip.split("_")[0]] for clip in job.clips})
     notes = []
     if job.voice_mode == "ai":
         notes.append("AI voice used.")
     if credits:
         notes.append(f"Stock footage: {' and '.join(credits)}.")
-    parts = [meta.description.strip(), " ".join(notes), " ".join(meta.hashtags)]
+    sources = []
+    if story and story.source_url:
+        sources.append(f"Source: {story.publisher}, {story.source_url}")
+        if story.items[0].url != story.source_url:
+            sources.append(f"Seen on {story.items[0].source}: {story.items[0].url}")
+    parts = [meta.description.strip(), "\n".join(sources), " ".join(notes), " ".join(meta.hashtags)]
     return VideoMetadata(
         title=meta.title.strip(),
         description="\n\n".join(part for part in parts if part),

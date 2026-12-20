@@ -3,10 +3,14 @@
 token*.json
 client_secret*.json
 
+# your real channel settings (CI reads them from the CHANNEL_YAML secret)
+config/channel.yaml
+
 # generated
 output/
 cache/
 state/
+sealed/
 
 # the user's own media (licensed for use in videos, not for redistribution)
 assets/music/*

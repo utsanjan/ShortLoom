@@ -5,13 +5,23 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
 from autopilot.errors import AutopilotError
-from autopilot.models import BotState, Idea, JobStatus, Performance, VideoJob
+from autopilot.models import (
+    BotState,
+    Idea,
+    JobStatus,
+    NewsStory,
+    Performance,
+    StoryStatus,
+    VideoJob,
+    now_utc,
+)
 
 
 def write_json_atomic(path: Path, data: Any) -> None:
@@ -38,6 +48,7 @@ class State:
         }
         self.used_topics: list[str] = self._load("used_topics.json", list[str], [])
         self.ideas: list[Idea] = self._load("ideas.json", list[Idea], [])
+        self.stories: list[NewsStory] = self._load("news.json", list[NewsStory], [])
         self.bot: BotState = self._load("bot.json", BotState, BotState())
         self.performance: Performance = self._load("performance.json", Performance, Performance())
 
@@ -79,6 +90,29 @@ class State:
 
     def save_ideas(self) -> None:
         self._save("ideas.json", [idea.model_dump(mode="json") for idea in self.ideas])
+
+    def story(self, story_id: str | None) -> NewsStory | None:
+        return next((story for story in self.stories if story.id == story_id), None)
+
+    def stories_with(self, *statuses: StoryStatus) -> list[NewsStory]:
+        return [story for story in self.stories if story.status in statuses]
+
+    def save_stories(self) -> None:
+        self._save("news.json", [story.model_dump(mode="json") for story in self.stories])
+
+    def compact(self) -> None:
+        """Drop bulky details that finished work no longer needs."""
+        now = now_utc()
+        for job in self.with_status(JobStatus.PUBLISHED, JobStatus.REJECTED):
+            if job.words and now - job.created_at > timedelta(days=7):
+                job.words = []
+                self.save_job(job)
+        active = (StoryStatus.READY, StoryStatus.RESOLVING, StoryStatus.WAITING)
+        for story in self.stories:
+            if story.source_text and story.status not in active:
+                if now - story.created_at > timedelta(days=30):
+                    story.source_text = ""
+                    self.save_stories()
 
     def save_bot(self) -> None:
         self._save("bot.json", self.bot)

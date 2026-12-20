@@ -1,6 +1,18 @@
+<p align="center">
+  <img src="docs/logo.svg" width="140" alt="ShortLoom logo: a play button woven from cream and orange threads">
+</p>
+
 # ShortLoom
 
 ShortLoom writes, voices and renders YouTube Shorts, and sends each one to you on Telegram. Nothing is published until you tap **Approve**.
+
+It's set up for AI and tech news:
+
+1. Twice a day, it reads six news sources and picks stories that matter to your audience.
+2. It traces each story to its original source, such as a company announcement or government notice.
+3. It sends you the story with three possible takes. You tap one, or reply with your own.
+4. It writes the script from the original source, and checks every number against it.
+5. You get the finished video to approve.
 
 Setup takes under an hour. Everything used here has a free tier.
 
@@ -24,7 +36,13 @@ The command-line tool is called `autopilot`, so every command below starts with 
 
 ## 2. Describe your channel
 
-Open `config/channel.yaml` and replace every `<...>` placeholder. The opinions matter most: each script is built around one of them, so write things you really think. Aim for ten or more.
+```bash
+cp -n config/channel.example.yaml config/channel.yaml
+```
+
+Open `config/channel.yaml` and replace every `<...>` placeholder. Git ignores this file, so it stays off GitHub. News videos use the take you pick for each story. The opinions in this file are for videos made from your own ideas, so write things you really think.
+
+News sources are listed under `news` in `config/settings.yaml`. To make evergreen videos instead, set `enabled: false` there.
 
 ## 3. Get the keys
 
@@ -63,34 +81,48 @@ For runs on your own computer, you can put tracks in `assets/music/` instead. Gi
 
 ```bash
 python -m autopilot check
-python -m autopilot produce --dry-run --stop-after script   # just a script
-python -m autopilot produce --dry-run                       # a full video in output/
-python -m autopilot produce --count 1                       # sends it to Telegram
-python -m autopilot review                                  # reads your button presses
-python -m autopilot upload-due                              # sends out what you approved
+python -m autopilot news --headlines   # what the sources have right now
+python -m autopilot news --dry-run     # the stories it would offer, with takes
+python -m autopilot produce            # sends stories to Telegram
+python -m autopilot review             # reads what you tapped
+python -m autopilot produce            # makes the video and sends it to you
+python -m autopilot review             # reads your approval
+python -m autopilot upload-due         # sends out what you approved
 ```
 
-Dry runs never send or upload anything, but their jobs are saved. A later `produce` will finish them and send them to you.
+`--dry-run` works on every command and never sends or uploads anything. Videos from `produce --dry-run` are saved, so a later `produce` will finish them and send them to you.
 
 ## 7. Put it on a schedule
 
-1. Push the repo to GitHub.
-2. Under **Settings → Secrets and variables → Actions**, add every key from `.env` as a **secret**, except `UPLOAD_MODE` and `FFMPEG_BIN`.
-3. On the **Variables** tab, add `UPLOAD_MODE` (`manual` or `api`).
-4. Open **Actions → Produce videos → Run workflow** to test it. Approve the video on Telegram, then run **Review and upload**.
-5. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do.
+The repo can be public. Your channel settings, scripts, ideas, story choices and unpublished videos are encrypted, and the workflow logs leave out titles and scripts.
 
-**Public or private repo?** Checking Telegram every 15 minutes takes about 2,900 runs a month. A public repo has unlimited minutes. A private one gets 2,000 a month, which producing videos also uses, so change the schedule in `review.yml` to every two or three hours. In a public repo, anyone can see your config, scripts, ideas and stats on the `state` branch, and any signed-in GitHub user can download videos you haven't published yet. Your keys stay private either way.
+1. Run `python -m autopilot new-key` and save the result somewhere safe, such as a password manager. Without it, the saved state can't be opened.
+2. Push the repo to GitHub.
+3. Under **Settings → Secrets and variables → Actions**, add these **secrets**:
+   - every key from `.env`, except `UPLOAD_MODE` and `FFMPEG_BIN`
+   - `AUTOPILOT_KEY`: the key from step 1
+   - `CHANNEL_YAML`: the full contents of your `config/channel.yaml`. Update this secret whenever you change the file.
+4. On the **Variables** tab, add `UPLOAD_MODE` (`manual` or `api`).
+5. Run **Actions → Produce videos → Run workflow**. Pick a take on Telegram, then run **Review and upload**, which starts the video. Approve it, then run **Review and upload** again.
+6. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do.
+
+A private repo also works, but it only gets 2,000 free minutes a month. Change the schedule in `review.yml` to every two or three hours.
 
 If you used the pipeline on your computer first, its `state/` folder isn't shared with GitHub. Don't run both at once, because they would compete for the same Telegram messages.
 
 ## Every day
 
-Review what arrives, and send ideas. Button presses take effect the next time the review workflow runs, usually within 15 to 30 minutes.
+Pick a take on the stories that arrive, and review the finished videos. Taps take effect the next time the review workflow runs, usually within 15 to 30 minutes. Stories expire after 48 hours.
+
+**Before you approve a news video, open the source link in the message.** Numbers are checked automatically, and names that aren't in the source are flagged, but a script can still get the meaning wrong.
+
+An approved news video goes live about 30 minutes after it uploads. Other videos wait for your next publish slot.
 
 | Send the bot | What happens |
 |---|---|
-| `idea: ...` | Saved, and used before any generated topic |
+| A tap on a story | Makes the video with that take, or skips the story |
+| A reply to a story | Uses your own take, or the source you link to |
+| `idea: ...` | Saved, and used before news stories |
 | `/status` | Shows the queue and upcoming publish times |
 | `/next` | Makes a video now |
 | `/pause`, `/resume` | Stops or restarts producing and uploading |
@@ -106,7 +138,15 @@ Send links in the order you were sent the videos, because each link goes to the 
 - The bot tells you when a job has failed three times. `python -m autopilot run-job <id>` retries it.
 - **A model is unavailable:** change its name in `config/settings.yaml`.
 - **YouTube sign-in failed:** run `get_youtube_token.py` again, and check that the consent screen is set to In production.
+- **No stories arrive:** run `python -m autopilot news --headlines` to see whether the sources are working.
+- **AUTOPILOT_KEY does not match:** the secret changed. Put the original key back, or delete the `state` branch to start fresh.
 - **Rendered file is gone:** GitHub keeps videos for 14 days, so review them before then.
+
+## Using other sites' news
+
+The pipeline uses news sites to find stories and takes the facts from original sources. It never uses their images, rejects scripts that copy their wording, and credits the source on screen and in the description.
+
+Sites under `avoid_domains` are never read automatically, because their terms rule out commercial or AI use. Read the terms of the sites you do use before you monetize the channel.
 
 ## Licenses
 

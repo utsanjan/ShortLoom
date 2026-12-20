@@ -46,8 +46,8 @@ def make_pipeline(config, state, llm, bot, monkeypatch):
     monkeypatch.setattr(module, "render", fake_render)
     monkeypatch.setattr(module, "gather_clips", fake_clips)
 
-    def make(voice=None, client=llm, telegram=bot):
-        return Pipeline(config, state, client, voice or FakeVoice(), telegram)
+    def make(voice=None, client=llm, chat=bot):
+        return Pipeline(config, state, client, voice or FakeVoice(), chat)
 
     return make
 
@@ -95,9 +95,9 @@ def test_lost_files_rewind_the_job(make_pipeline, config):
 
 
 def test_regenerate_changes_the_format(make_pipeline, state, make_job):
-    job = make_job(JobStatus.REGENERATE, format_id="myth_vs_fact", telegram_message_id=5)
+    job = make_job(JobStatus.REGENERATE, format_id="what_it_means", telegram_message_id=5)
     make_pipeline().produce(count=1)
-    assert job.status == JobStatus.IN_REVIEW and job.format_id != "myth_vs_fact"
+    assert job.status == JobStatus.IN_REVIEW and job.format_id != "what_it_means"
 
 
 def test_voice_length_is_corrected(make_pipeline):

@@ -22,6 +22,8 @@ LONG_PAUSE = 0.45
 HOLD = 0.35  # how long a chunk stays up when nothing follows it
 CAPTION_Y = 0.60
 LABEL_Y = 0.20
+CREDIT_SIZE = 40
+CREDIT_Y = 0.12
 ACTIVE_SCALE = 112
 SIDE_MARGIN = 70
 
@@ -133,8 +135,9 @@ def build_ass(
     font_path: Path,
     video: VideoSettings,
     label_from: float = 0.0,
+    credit: str = "",
 ) -> str:
-    """`cuts` are the scene boundaries; scene labels are held back until `label_from`."""
+    """`cuts` are the scene boundaries; labels and the credit are held back until `label_from`."""
     caption_font = _font(font_path, FONT_SIZE)
     # Leave room for the highlighted word, which is drawn slightly larger.
     max_width = (video.width - 2 * SIDE_MARGIN) / (ACTIVE_SCALE / 100)
@@ -144,10 +147,10 @@ def build_ass(
     primary, highlight = ass_color(style.caption_color), ass_color(style.highlight_color)
     outline = "&H00000000"
 
-    def style_line(name: str, size: int, color: str) -> str:
+    def style_line(name: str, size: int, color: str, outline_width: int = 7) -> str:
         return (
             f"Style: {name},{family},{round(size * ratio)},{color},{color},{outline},&H80000000,"
-            f"{bold},0,0,0,100,100,0,0,1,7,3,5,{SIDE_MARGIN},{SIDE_MARGIN},0,1"
+            f"{bold},0,0,0,100,100,0,0,1,{outline_width},3,5,{SIDE_MARGIN},{SIDE_MARGIN},0,1"
         )
 
     center = video.width // 2
@@ -165,6 +168,7 @@ def build_ass(
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         style_line("Caption", FONT_SIZE, primary),
         style_line("Label", LABEL_SIZE, highlight),
+        style_line("Credit", CREDIT_SIZE, "&H00FFFFFF", outline_width=3),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -178,6 +182,10 @@ def build_ass(
         lines.append(
             f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Caption,,0,0,0,,{position}{text}"
         )
+    if credit and label_from < cuts[-1]:
+        text = f"{{\\pos({center},{round(video.height * CREDIT_Y)})}}{ass_text(credit)}"
+        span = f"{ass_time(label_from)},{ass_time(cuts[-1])}"
+        lines.append(f"Dialogue: 1,{span},Credit,,0,0,0,,{text}")
     label_font = _font(font_path, LABEL_SIZE)
     for scene, start, end in zip(scenes, cuts, cuts[1:], strict=False):
         start = max(start, label_from)
