@@ -8,8 +8,8 @@
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-D9733B?logo=python&logoColor=white)
 ![Approve on Telegram](https://img.shields.io/badge/Approve%20on-Telegram-4C7DE6?logo=telegram&logoColor=white)
 
-**Turns true stories into short vertical videos.**<br>
-Free, self-hosted pipeline that writes, voices, and edits,<br>
+**Auto-post true stories as short vertical videos.**<br>
+Free, self-hosted pipeline that writes, voices, & edits,<br>
 then waits for your one-tap approval, or posts by itself.
 
 </div>
