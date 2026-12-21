@@ -181,6 +181,8 @@ class ReviewBot:
         if job is None or job.status != JobStatus.IN_REVIEW:
             status = job.status if job else "unknown"
             self.bot.answer_callback(action.callback_id, f"No longer in review ({status})")
+            # The relay already showed the tap as done, so say what really happened.
+            self.bot.send_message(f"That video is no longer waiting for review ({status}).")
             return
         title = job.metadata.title if job.metadata else job.topic.title
         if action.kind == "title":
@@ -242,6 +244,7 @@ class ReviewBot:
         story = self.state.story(story_id)
         if story is None or story.status not in (StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE):
             self.bot.answer_callback(action.callback_id, "That story is closed")
+            self.bot.send_message("That story is already closed, so the tap changed nothing.")
             return
         if action.kind == "skipstory":
             self._close_card(story, StoryStatus.SKIPPED)

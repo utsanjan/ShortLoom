@@ -8,7 +8,7 @@ from googleapiclient.errors import HttpError
 from autopilot import uploader, youtube
 from autopilot.analytics import score, summary_text
 from autopilot.config import Schedule
-from autopilot.errors import QuotaExceeded
+from autopilot.errors import ConfigError, QuotaExceeded
 from autopilot.models import JobStatus, YouTubeInfo, now_utc
 from autopilot.review_bot import Action, ReviewBot, parse_update
 from autopilot.schedule import next_free_slot
@@ -282,3 +282,33 @@ def test_analytics_scoring(make_job):
     assert performance.by_format == {"the_heist": 650, "the_trick": 50, "the_mistake": 0}
     text = summary_text(performance)
     assert "Best format: the_heist" in text and "Suggestion:" in text
+
+
+def test_updates_come_from_the_relay_when_there_is_one(monkeypatch):
+    from autopilot import telegram
+
+    sent = {}
+
+    class Answer:
+        def json(self):
+            return {"ok": True, "result": [{"update_id": 9}]}
+
+    def fake(method, url, **kwargs):
+        sent.update(url=url, **kwargs)
+        return Answer()
+
+    monkeypatch.setattr(telegram, "request", fake)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setenv("TELEGRAM_RELAY_URL", "https://relay.example/")
+    with pytest.raises(ConfigError, match="TELEGRAM_RELAY_KEY"):
+        telegram.Telegram.from_env()
+    monkeypatch.setenv("TELEGRAM_RELAY_KEY", "key")
+    assert telegram.Telegram.from_env().get_updates(5) == [{"update_id": 9}]
+    assert sent["url"] == "https://relay.example/getUpdates" and sent["json"] == {"offset": 5}
+    assert sent["headers"] == {"authorization": "Bearer key"}
+
+
+def test_a_tap_on_a_closed_story_is_explained(review, bot):
+    review.apply(Action("take", "nosuchstory:1", callback_id="c"))
+    assert "already closed" in bot.messages[-1]

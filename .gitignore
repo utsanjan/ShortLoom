@@ -16,6 +16,11 @@ sealed/
 assets/music/*
 !assets/music/.gitkeep
 
+# the Telegram relay: your own copy of its settings, and Cloudflare's tools
+relay/wrangler.local.toml
+relay/.wrangler/
+node_modules/
+
 # python
 .venv/
 __pycache__/

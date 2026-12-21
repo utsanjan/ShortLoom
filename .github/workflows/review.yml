@@ -3,7 +3,7 @@ name: Review and upload
 on:
   schedule:
     - cron: "*/15 * * * *"
-  workflow_dispatch:
+  workflow_dispatch: # the Telegram relay starts it after every tap
 
 permissions:
   contents: write # pushes the encrypted state branch
@@ -40,6 +40,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_RELAY_URL: ${{ secrets.TELEGRAM_RELAY_URL }}
+          TELEGRAM_RELAY_KEY: ${{ secrets.TELEGRAM_RELAY_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python -m autopilot review
       - name: Upload approved videos

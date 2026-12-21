@@ -7,8 +7,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from autopilot.config import require_env
-from autopilot.errors import AutopilotError, ProviderError
+from autopilot.config import env, require_env
+from autopilot.errors import AutopilotError, ConfigError, ProviderError
 from autopilot.utils.retry import RetryableError, download, request, with_retry
 
 log = logging.getLogger(__name__)
@@ -33,14 +33,28 @@ def _markup(buttons: Buttons | None) -> dict:
 
 
 class Telegram:
-    def __init__(self, token: str, chat_id: str, dry_run: bool = False):
+    def __init__(
+        self, token: str, chat_id: str, dry_run: bool = False, relay: str = "", relay_key: str = ""
+    ):
         self.token = token
         self.chat_id = str(chat_id)
         self.dry_run = dry_run
+        # The relay (relay/worker.js) receives updates the moment they happen. Without it,
+        # Telegram drops button taps that aren't collected within a few minutes.
+        self.relay = relay.rstrip("/")
+        self.relay_key = relay_key
 
     @classmethod
     def from_env(cls, dry_run: bool = False) -> Telegram:
-        return cls(*require_env("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"), dry_run=dry_run)
+        relay = env("TELEGRAM_RELAY_URL")
+        if relay and not env("TELEGRAM_RELAY_KEY"):
+            raise ConfigError("TELEGRAM_RELAY_URL is set, but TELEGRAM_RELAY_KEY is missing")
+        return cls(
+            *require_env("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"),
+            dry_run=dry_run,
+            relay=relay,
+            relay_key=env("TELEGRAM_RELAY_KEY"),
+        )
 
     def call(self, method: str, *, attempts: int = 4, timeout: float = 60, **kwargs: Any) -> Any:
         response = request(
@@ -98,6 +112,17 @@ class Telegram:
         return with_retry(call, what="Telegram video", attempts=3)
 
     def get_updates(self, offset: int) -> list[dict]:
+        """Updates from `offset` on. Asking for them confirms the ones before it."""
+        if self.relay:
+            response = request(
+                "POST",
+                f"{self.relay}/getUpdates",
+                what="Telegram relay",
+                timeout=30,
+                headers={"authorization": f"Bearer {self.relay_key}"},
+                json={"offset": offset},
+            )
+            return response.json()["result"]
         return self.call(
             "getUpdates",
             json={"offset": offset, "timeout": 0, "allowed_updates": ["message", "callback_query"]},
@@ -131,4 +156,19 @@ class Telegram:
     def check(self) -> str:
         bot = self.call("getMe", attempts=1, timeout=20)
         self.call("getChat", attempts=1, timeout=20, json={"chat_id": self.chat_id})
-        return f"@{bot['username']} can reach your chat"
+        hook = self.call("getWebhookInfo", attempts=1, timeout=20)
+        if not self.relay:
+            if hook.get("url"):
+                raise ConfigError(
+                    "the bot sends updates to a relay, but TELEGRAM_RELAY_URL is empty"
+                )
+            return (
+                f"@{bot['username']} can reach your chat, but taps can get lost without the "
+                "relay. See the README"
+            )
+        if hook.get("url") != f"{self.relay}/telegram":
+            raise ConfigError("the bot doesn't send updates to the relay. Run setup_relay.py")
+        if error := hook.get("last_error_message"):
+            raise ConfigError(f"the relay failed to take an update: {error}")
+        self.get_updates(0)  # checks the key, without confirming anything
+        return f"@{bot['username']} can reach your chat, through the relay"

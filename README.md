@@ -131,9 +131,26 @@ A private repo also works, but it only gets 2,000 free minutes a month. Change t
 
 If you used the pipeline on your computer first, its `state/` folder isn't shared with GitHub. Don't run both at once, because they would compete for the same Telegram messages.
 
+## 8. Make taps work instantly
+
+Telegram throws away button taps that nobody collects within a few minutes, and GitHub only runs every 15 minutes or so. A small relay on your Cloudflare account fixes both: it takes every tap the moment you make it, answers straight away, and starts the review workflow. It's free, and it uses the same Cloudflare account as the drawings.
+
+1. Install [Node.js](https://nodejs.org/), then sign in to Cloudflare once:
+   ```bash
+   npx wrangler login
+   ```
+2. Create a GitHub token, so the relay can start the review workflow: open [fine-grained tokens](https://github.com/settings/personal-access-tokens/new), choose **Only select repositories** and pick your repo, then under **Repository permissions** set **Actions** to **Read and write**. Put it in `.env` as `GITHUB_DISPATCH_TOKEN`. It only goes to Cloudflare, not to GitHub secrets.
+3. Run the setup. It deploys the relay, points your bot at it, and adds `TELEGRAM_RELAY_URL` and `TELEGRAM_RELAY_KEY` to `.env`:
+   ```bash
+   python scripts/setup_relay.py
+   ```
+4. Add `TELEGRAM_RELAY_URL` and `TELEGRAM_RELAY_KEY` to your GitHub secrets.
+
+Your bot then answers each tap at once, and its full reply follows within a minute or two. To go back to plain Telegram, run `python scripts/setup_relay.py --remove`. When the GitHub token expires, make a new one and run the setup again.
+
 ## Every day
 
-Pick a take on the stories that arrive, and review the finished videos. Taps take effect the next time the review workflow runs, usually within 15 to 30 minutes. Stories expire after 14 days.
+Pick a take on the stories that arrive, and review the finished videos. With the relay (step 8), each tap is answered at once and takes effect within a minute or two. Without it, taps wait for the next scheduled review, and Telegram may drop them. Stories expire after 14 days.
 
 **Before you approve a video, open the source link in the message.** Numbers are checked automatically, and an AI compares every sentence with the source, but it can still miss a wrong meaning. These stories are about real people, so be sure about anything that makes someone look guilty.
 

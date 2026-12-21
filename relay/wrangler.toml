@@ -1,0 +1,11 @@
+# The relay that receives Telegram taps. Don't deploy this file by hand: run
+# `python scripts/setup_relay.py`, which fills in your own values and keeps them out of git.
+name = "shortloom-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "shortloom-relay"
+database_id = "filled-in-by-setup_relay.py"
