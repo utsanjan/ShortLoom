@@ -13,6 +13,8 @@ HOOK_SECONDS = 1.8
 THUMBNAIL_AT = 0.8
 TAIL = 0.15  # picture after the last spoken word. Short, so the replay starts without a gap
 MUSIC_FADE = 0.2
+LOGO_WIDTH = 72  # the watermark, in the top-right corner
+LOGO_MARGIN = (48, 48)  # from the right edge, and from the top
 MUSIC_EVEN = "loudnorm=I=-16:TP=-2:LRA=11"  # tracks differ by 12 dB, which hides the quiet ones
 MUSIC_TYPES = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"}
 
@@ -99,8 +101,8 @@ def _video_filters(plan: RenderPlan, hook_input: int, watermark_input: int | Non
         last = f"stamped{number}"
     if watermark_input is not None:
         graph += [
-            f"[{watermark_input}:v]format=rgba,scale=140:-1,colorchannelmixer=aa=0.6,{CARD}[logo]",
-            f"[{last}][logo]overlay=48:120[marked]",
+            f"[{watermark_input}:v]format=rgba,scale={LOGO_WIDTH}:-1,colorchannelmixer=aa=0.6,{CARD}[logo]",
+            f"[{last}][logo]overlay=W-w-{LOGO_MARGIN[0]}:{LOGO_MARGIN[1]}[marked]",
         ]
         last = "marked"
     graph.append(

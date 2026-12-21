@@ -49,6 +49,7 @@ jobs:
         env:
           AUTOPILOT_KEY: ${{ secrets.AUTOPILOT_KEY }}
           CHANNEL_YAML: ${{ secrets.CHANNEL_YAML }}
+          WATERMARK_PNG: ${{ secrets.WATERMARK_PNG }}
         run: python -m autopilot unseal
       - name: Produce
         env:

@@ -6,6 +6,8 @@ videos are encrypted before they're uploaded as artifacts. AUTOPILOT_KEY opens b
 
 from __future__ import annotations
 
+import base64
+import binascii
 import gzip
 import json
 import logging
@@ -56,6 +58,14 @@ def unseal(root: Path) -> None:
     channel = root / "config" / "channel.yaml"
     if not channel.exists() and (text := env("CHANNEL_YAML")):
         channel.write_text(text + "\n", encoding="utf-8")
+    # The logo would tie the public repo to the channel, so it comes from a secret too.
+    brand = root / "assets" / "brand"
+    if (logo := env("WATERMARK_PNG")) and not any(brand.glob("*.png")):
+        brand.mkdir(parents=True, exist_ok=True)
+        try:
+            (brand / "watermark.png").write_bytes(base64.b64decode(logo, validate=True))
+        except binascii.Error as exc:
+            raise ConfigError("WATERMARK_PNG is not valid base64. See the README") from exc
 
 
 def seal_state(root: Path) -> bool:

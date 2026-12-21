@@ -92,13 +92,17 @@ You can skip this and start in manual mode, where the bot sends you each approve
 
 You don't need YouTube's API audit. Until 2 November 2026, videos uploaded by unaudited projects were locked to private, but [YouTube has removed that rule](https://developers.google.com/youtube/v3/revision_history). The default limit is [100 uploads a day](https://developers.google.com/youtube/v3/determine_quota_cost).
 
-## 5. Music
+## 5. Watermark
+
+To put your logo in the top-right corner of every video, save it as `assets/brand/watermark.png`: white on a transparent background, with a thin black outline so it shows on white footage too, about 280 pixels wide. It's shown 72 pixels wide at 60% strength. Git ignores the folder, so your logo never reaches the public repo. GitHub gets it from a secret instead (step 8).
+
+## 6. Music
 
 There's nothing to set up. `config/settings.yaml` lists eight dark, tense tracks by [Kevin MacLeod](https://incompetech.com/music/royalty-free/faq.html). Each one is downloaded when it's first used, and credited in the video's description, because its [license](https://creativecommons.org/licenses/by/4.0/) asks for that. Keep the credit if you edit the description.
 
 To add your own, send them to your bot as audio files of up to 20 MB each, or put them in `assets/music/` for runs on your own computer. Git ignores that folder, so GitHub Actions never sees what's in it. Tracks that aren't listed in `settings.yaml` get no credit, so use ones that don't need it, such as those marked "Attribution not required" in the [YouTube Audio Library](https://studio.youtube.com/).
 
-## 6. Try it
+## 7. Try it
 
 ```bash
 python -m autopilot check
@@ -113,7 +117,7 @@ python -m autopilot upload-due          # sends out what you approved
 
 `--dry-run` works on every command and never sends or uploads anything. Videos from `produce --dry-run` are saved, so a later `produce` will finish them and send them to you.
 
-## 7. Put it on a schedule
+## 8. Put it on a schedule
 
 The repo can be public. Your channel settings, scripts, ideas, story choices and unpublished videos are encrypted, and the workflow logs leave out titles and scripts.
 
@@ -123,6 +127,7 @@ The repo can be public. Your channel settings, scripts, ideas, story choices and
    - every key from `.env`, except `UPLOAD_MODE` and `FFMPEG_BIN`
    - `AUTOPILOT_KEY`: the key from step 1
    - `CHANNEL_YAML`: the full contents of your `config/channel.yaml`. Update this secret whenever you change the file.
+   - `WATERMARK_PNG`, if you use a watermark: run `base64 -i assets/brand/watermark.png | pbcopy` and paste the result.
 4. On the **Variables** tab, add `UPLOAD_MODE` (`manual` or `api`).
 5. Run **Actions → Produce videos → Run workflow**. Pick a take on Telegram, then run **Review and upload**, which starts the video. Approve it, then run **Review and upload** again.
 6. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do.
@@ -131,7 +136,7 @@ A private repo also works, but it only gets 2,000 free minutes a month. Change t
 
 If you used the pipeline on your computer first, its `state/` folder isn't shared with GitHub. Don't run both at once, because they would compete for the same Telegram messages.
 
-## 8. Make taps work instantly
+## 9. Make taps work instantly
 
 Telegram throws away button taps that nobody collects within a few minutes, and GitHub only runs every 15 minutes or so. A small relay on your Cloudflare account fixes both: it takes every tap the moment you make it, answers straight away, and starts the review workflow. It's free, and it uses the same Cloudflare account as the drawings.
 
@@ -150,7 +155,7 @@ Your bot then answers each tap at once, and its full reply follows within a minu
 
 ## Every day
 
-Pick a take on the stories that arrive, and review the finished videos. With the relay (step 8), each tap is answered at once and takes effect within a minute or two. Without it, taps wait for the next scheduled review, and Telegram may drop them. Stories expire after 14 days.
+Pick a take on the stories that arrive, and review the finished videos. With the relay (step 9), each tap is answered at once and takes effect within a minute or two. Without it, taps wait for the next scheduled review, and Telegram may drop them. Stories expire after 14 days.
 
 **Before you approve a video, open the source link in the message.** Numbers are checked automatically, and an AI compares every sentence with the source, but it can still miss a wrong meaning. These stories are about real people, so be sure about anything that makes someone look guilty.
 

@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 import logging
@@ -543,6 +544,20 @@ def test_state_round_trip_is_encrypted(sealed, monkeypatch):
     (sealed / "state" / "jobs.json").unlink()
     sealing.unseal(sealed)
     assert json.loads((sealed / "state" / "jobs.json").read_text()) == ["my private script"]
+
+
+def test_the_watermark_comes_from_a_secret(sealed, monkeypatch):
+    monkeypatch.setenv("WATERMARK_PNG", base64.b64encode(b"logo").decode())
+    sealing.unseal(sealed)
+    logo = sealed / "assets" / "brand" / "watermark.png"
+    assert logo.read_bytes() == b"logo"
+    logo.write_bytes(b"mine")  # a logo that's already there is kept
+    sealing.unseal(sealed)
+    assert logo.read_bytes() == b"mine"
+    logo.unlink()
+    monkeypatch.setenv("WATERMARK_PNG", "not base64!")
+    with pytest.raises(ConfigError, match="WATERMARK_PNG"):
+        sealing.unseal(sealed)
 
 
 def test_real_state_is_never_replaced_by_mistake(sealed, monkeypatch):

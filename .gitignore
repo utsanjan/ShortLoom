@@ -15,6 +15,9 @@ sealed/
 # the user's own media (licensed for use in videos, not for redistribution)
 assets/music/*
 !assets/music/.gitkeep
+# your channel logo (CI gets it from the WATERMARK_PNG secret)
+assets/brand/*
+!assets/brand/.gitkeep
 
 # the Telegram relay: your own copy of its settings, and Cloudflare's tools
 relay/wrangler.local.toml
