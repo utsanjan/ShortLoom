@@ -21,7 +21,7 @@ from autopilot.config import Config, VideoSettings, VisualStyle, env
 from autopilot.effects import ZOOM, snap_zoom
 from autopilot.errors import AutopilotError
 from autopilot.graphics import plan_graphic, render_graphic
-from autopilot.illustrate import enabled, illustrate, render_drawing
+from autopilot.illustrate import FRAMINGS, enabled, illustrate, render_drawing
 from autopilot.ink import DOT_PITCH, dots
 from autopilot.llm.base import JSONGenerator, load_prompt
 from autopilot.models import Scene, VideoJob
@@ -31,6 +31,7 @@ from autopilot.state import State
 from autopilot.utils.ffmpeg import COLORS, TO_VIDEO, FFmpegError, read_ffmpeg, run_ffmpeg
 from autopilot.utils.logging import for_job
 from autopilot.utils.retry import download, request
+from autopilot.variety import recent_drawings, repeats
 
 log = logging.getLogger(__name__)
 
@@ -329,6 +330,25 @@ def gather_shots(
     if not providers:
         logger.warning("No stock footage key is set")
     kinds = plan_kinds(scenes, enabled(), bool(providers))
+    recent = recent_drawings(state.jobs, job.id)
+
+    def subject(index: int) -> str:
+        return scenes[index].visual or scenes[index].broll_query
+
+    # A drawing that repeats a recent video's, or an earlier scene's, shows something else.
+    planned: list[str] = []
+    for index, kind in enumerate(kinds):
+        if kind != "drawing":
+            continue
+        if not repeats(subject(index), [*recent, *planned]):
+            planned.append(subject(index))
+            continue
+        logger.info("Scene %d would repeat a recent drawing, so it shows something else", index)
+        near = {kinds[i] for i in (index - 1, index + 1) if 0 <= i < len(kinds)}
+        others = [k for k in ("clip", "lines") if k not in near and (providers or k != "clip")]
+        kinds[index] = (others or ["lines"])[0]
+    # Same style, different shots. The opening gets the strongest, the rest take turns.
+    turn = int(hashlib.sha256(job.id.encode()).hexdigest(), 16)
 
     earlier = [other for other in state.jobs if other.id != job.id and other.clips]
     avoid = {clip for other in earlier[-RECENT_VIDEOS:] for clip in other.clips}
@@ -355,9 +375,9 @@ def gather_shots(
 
     def draw(index: int) -> None:
         picture = folder / f"drawing_{index:02}.png"
-        subject = scenes[index].visual or scenes[index].broll_query
+        framing = FRAMINGS[0 if index == 0 else (turn + index) % len(FRAMINGS)]
         try:
-            pictures[index] = illustrate(subject, picture, job.id)
+            pictures[index] = illustrate(subject(index), picture, job.id, framing)
         except AutopilotError as exc:  # perhaps today's allowance is used up
             logger.warning("No drawing for scene %d: %s", index, exc)
 
@@ -373,8 +393,10 @@ def gather_shots(
         queries = _simpler_queries([scenes[i] for i in missing], config, llm, job.id)
         search(zip(missing, queries, strict=False))
     if pictures and not undrawn:  # drawing works, so use it where no clip was found
+        drawn = [subject(i) for i in pictures]
+        fresh = [i for i in want("clip") if not repeats(subject(i), [*recent, *drawn])]
         with ThreadPoolExecutor(DRAWERS) as pool:
-            list(pool.map(draw, want("clip")))
+            list(pool.map(draw, fresh))
 
     screens = write_screens(folder, video) if chosen else folder
     motions = choose_motions(scenes)
@@ -437,6 +459,7 @@ def gather_shots(
         dest = folder / f"scene_{index:02}.mp4"
         shots.append(Shot(dest, make(index, dest)))
     job.clips, job.illustrations = used, sum(shot.kind == "drawing" for shot in shots)
+    job.drawings = [subject(i) for i, shot in enumerate(shots) if shot.kind == "drawing"]
     shown = ", ".join(shot.kind for shot in shots)
     logger.info("Prepared %d scenes: %s", len(shots), shown)
     return shots

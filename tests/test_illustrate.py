@@ -177,3 +177,44 @@ def test_an_unreadable_clip_becomes_a_line_animation(studio, make_job, monkeypat
     studio.found = {q: broll.Clip("coverr_1", "u", 1080, 1920, 9) for q in queries[1:2]}
     monkeypatch.setattr(broll, "measure_tone", fail)
     assert studio.shoot(job)[:2] == ["drawing", "lines"] and job.clips == []
+
+
+def test_a_drawing_that_repeats_a_recent_video_shows_something_else(studio, make_job, state):
+
+    make_job(JobStatus.PUBLISHED, drawings=["a hooded figure at a laptop"])
+    job = make_job(JobStatus.VOICED)
+    scenes = job.script.lines
+    scenes[0].visual = "a cloud squeezed by a clamp"
+    scenes[2].visual = "a hooded hacker typing on a laptop"  # what the last video drew
+    kinds = studio.shoot(job)
+    assert kinds[0] == "drawing" and kinds[2] != "drawing"
+    assert scenes[2].visual not in studio.drawn
+    assert job.drawings and "a hooded hacker typing on a laptop" not in job.drawings
+    assert job.drawings[0] == "a cloud squeezed by a clamp"
+
+
+def test_drawings_take_turns_with_their_framing(studio, make_job):
+    from autopilot.illustrate import FRAMINGS
+
+    job = make_job(JobStatus.VOICED)
+    ideas = ["a crow with a key", "a sinking ship", "a burning letter", "a cracked mirror",
+             "an empty throne", "a falling chandelier", "a frozen clock", "a torn map"]  # fmt: skip
+    for scene, idea in zip(job.script.lines, ideas, strict=False):
+        scene.visual = idea
+    studio.shoot(job)
+    by_subject = dict(zip(studio.drawn, studio.framings, strict=True))
+    assert by_subject[job.script.lines[0].visual] == FRAMINGS[0]  # the opening stops the scroll
+    assert len(set(studio.framings)) > 1
+
+
+def test_the_framing_reaches_the_prompt(monkeypatch, keys, tmp_path):
+    sent = {}
+
+    def fake(method, url, *, headers, files, **kwargs):
+        sent.update(files=files)
+        return answer(encoded(drawing()))
+
+    monkeypatch.setattr(illustrate, "request", fake)
+    illustrate.illustrate("a crow", tmp_path / "x.png", framing="Seen from high above.")
+    prompt = sent["files"]["prompt"][1]
+    assert "Seen from high above. Keep black space above the subject" in prompt

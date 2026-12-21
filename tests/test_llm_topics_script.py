@@ -334,3 +334,12 @@ def test_metadata_rules_and_disclosure(config, make_job, llm):
     assert meta.description.endswith("#shorts #python #coding")
     own = write_metadata(make_job(JobStatus.VOICED, voice_mode="own"), config, llm)
     assert "AI voice" not in own.description
+
+
+def test_recent_drawings_reach_the_storyboard(config, state, make_job):
+    make_job(JobStatus.PUBLISHED, drawings=["a crow flying off with a bank note"])
+    job = make_job(JobStatus.IDEA, script=None)
+    provider = FakeProvider()
+    write_script(job, config, state, LLMClient([provider]))
+    board = next(p for p in provider.prompts if "The last videos already drew these" in p)
+    assert "- a crow flying off with a bank note" in board

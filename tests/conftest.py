@@ -147,6 +147,7 @@ class Studio:
         self.pictures = 99  # how many can be drawn before the allowance is used up
         self.searched: list[str] = []
         self.drawn: list[str] = []
+        self.framings: list[str] = []
         self.motions: list[tuple] = []  # the dot's start and end, and whether the hook is up
         self._lock = threading.Lock()  # pictures are asked for in parallel
 
@@ -154,11 +155,12 @@ class Studio:
         self.searched.append(query)
         return self.found.get(query)
 
-    def illustrate(self, subject, dest, job_id):
+    def illustrate(self, subject, dest, job_id, framing=""):
         with self._lock:
             if len(self.drawn) >= self.pictures:
                 raise ProviderError("HTTP 429")
             self.drawn.append(subject)
+            self.framings.append(framing)
         return dest
 
     def render_motion(self, name, dest, seconds, style, video, start, end, hook_until, job_id):

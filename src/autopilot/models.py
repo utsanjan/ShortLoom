@@ -145,6 +145,7 @@ class VideoJob(BaseModel):
     cuts: list[float] = []  # scene boundaries in seconds, from 0 to the total length
     clips: list[str] = []  # b-roll ids, e.g. "coverr_123"
     illustrations: int = 0  # how many scenes show an AI picture
+    drawings: list[str] = []  # what they showed, so the next videos draw something else
     music: str | None = None
     music_credit: str = ""
     video_path: str | None = None

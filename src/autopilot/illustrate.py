@@ -32,9 +32,18 @@ WIDTH, HEIGHT = 512, 912
 STYLE = (
     "Hand-drawn ink illustration of {subject}. Strictly black, white and red. The background is "
     "solid black. Black silhouettes with scratchy white chalk outlines, large flat red shapes, "
-    "dotted grain for the shadows. Bold, tense and simple, like a crime story poster. One large "
-    "subject in the center with empty black space around it. Obviously a drawing, not a photo. "
+    "dotted grain for the shadows. Bold, tense and simple, like a crime story poster. {framing} "
+    "Keep black space above the subject and at both sides. Obviously a drawing, not a photo. "
     "No text, no letters, no numbers, no logos, no flags, no frame, no border."
+)
+# The same style in different shots, so drawings don't all look alike. The first is the
+# strongest scroll-stopper, so the opening scene always gets it.
+FRAMINGS = (
+    "One large subject in the center.",
+    "A close-up of the subject, large in the lower half of the picture.",
+    "Seen from high above, looking straight down on the subject.",
+    "Seen from a low angle, the subject towering over the viewer.",
+    "A small subject far away, alone in a vast empty space.",
 )
 APPEAR = 0.42  # seconds a drawing takes to draw itself
 ACCENT_AFTER = 0.14  # the color follows the lines
@@ -60,9 +69,11 @@ def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {env('CLOUDFLARE_API_TOKEN')}"}
 
 
-def illustrate(subject: str, dest: Path, job_id: str | None = None) -> Path:
+def illustrate(
+    subject: str, dest: Path, job_id: str | None = None, framing: str = FRAMINGS[0]
+) -> Path:
     fields = {
-        "prompt": STYLE.format(subject=subject.rstrip(". ")),
+        "prompt": STYLE.format(subject=subject.rstrip(". "), framing=framing),
         "width": WIDTH,
         "height": HEIGHT,
     }

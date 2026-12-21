@@ -24,6 +24,7 @@ from autopilot.motion import MOTIONS
 from autopilot.state import State
 from autopilot.utils.logging import for_job
 from autopilot.utils.similarity import content_tokens
+from autopilot.variety import recent_drawings
 
 log = logging.getLogger(__name__)
 
@@ -396,9 +397,14 @@ def fact_check(
 
 
 def plan_scenes(
-    draft: Narration, story: Story | None, config: Config, llm: JSONGenerator, job_id: str
+    draft: Narration,
+    story: Story | None,
+    config: Config,
+    llm: JSONGenerator,
+    job_id: str,
+    recent: list[str] | None = None,
 ) -> list[SceneDraft]:
-    """What to show during each line."""
+    """What to show during each line. `recent` are the last videos' drawings, not to repeat."""
     numbered = [f"{number}. {line}" for number, line in enumerate(draft.lines, 1)]
     prompt = load_prompt(
         config.root,
@@ -407,6 +413,12 @@ def plan_scenes(
         source=_source(story) if story else "",
         count=len(draft.lines),
         motions="; ".join(f"{name} ({about})" for name, (_, about) in MOTIONS.items()),
+        recent=(
+            "The last videos already drew these. Give every visual an idea of its own, not one "
+            f"of these again in other words:\n{bullets(recent)}\n"
+            if recent
+            else ""
+        ),
     )
 
     def check(board: Storyboard) -> list[str]:
@@ -528,7 +540,7 @@ def write_script(
             doubts = doubts or [NOT_CHECKED]
         logger.info("The fact check left %d doubts", len(doubts))
 
-    scenes = plan_scenes(draft, story, config, llm, job.id)
+    scenes = plan_scenes(draft, story, config, llm, job.id, recent_drawings(state.jobs, job.id))
     spoken = " ".join([*draft.lines, draft.cta])
     known = f"{spoken} {story.source_text}" if story else spoken
     graphics = usable_graphics(scenes, spoken, story, job.id)

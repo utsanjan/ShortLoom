@@ -12,6 +12,7 @@ Return scenes: exactly $count, one for each numbered line, in order. Each has:
 - label: a fact of 1 to 3 words to stamp on the picture, such as "35 FAKE ORDERS", "NO ALARM" or "TOLEDO, 1994". It must add to the line, not repeat it, and a stranger must get it at a glance, so no technical terms. Use it in the 2 or 3 scenes that hit hardest, and null in the others. Never in scene 1, and never in a scene with a graphic
 - graphic: an animated graphic that replaces the picture in this scene, or null
 
+$recent
 Graphics:
 Use one wherever a fact is clearer seen than heard: a key number, a change, steps or dates. Aim for 2 per video, 3 at most. Never in the first or last scene, or the same kind in two scenes in a row. Show what the line says, in everyday words and sentence case, with no emoji. Set unused fields to "" or [].
 - number: value is the figure with its unit, at most 12 characters, such as "₹4,999" or "31%". title says what it counts, at most 50 characters.

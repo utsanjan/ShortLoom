@@ -46,7 +46,7 @@ def test_renders_a_real_video(config, state, bot, monkeypatch):
     monkeypatch.setattr(broll, "_simpler_queries", lambda *a: [])
     opening = SCRIPT["lines"][0]["broll_query"]
 
-    def picture(subject, dest, job_id):
+    def picture(subject, dest, job_id, framing=""):
         if subject != opening:
             raise ProviderError("HTTP 429")
         image = Image.new("RGB", (512, 912))
