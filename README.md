@@ -16,9 +16,9 @@ then waits for your one-tap approval, or posts by itself.
 
 ---
 
-ShortLoom finds true stories, turns each one into a short vertical video with narration, captions, pictures and music, and posts it to your channels at the time your viewers are online. You stay in charge from Telegram: pick the angle, watch the result, tap approve. Or let it run by itself.
+## 📖 Overview
 
-It's free to run. There's no server to rent: it runs on GitHub, and every service it uses has a free plan.
+ShortLoom finds true stories, turns each one into a short vertical video with narration, captions, pictures, and music, and posts it to your channels at the time your viewers are online. You stay in charge from Telegram: pick the angle, watch the result, tap approve. Or let it run by itself. It's free to run. There's no server to rent: it runs on GitHub, and every service it uses has a free plan.
 
 ## ✨ What it does for you
 
@@ -81,7 +81,7 @@ Platforms such as YouTube don't pay for [mass-produced videos](https://support.g
 
 Follow the [setup guide](docs/SETUP.md). In short:
 
-1. Install ShortLoom and describe your channel: its topic, voice and color.
+1. Install ShortLoom and describe your channel: its topic, voice, and color.
 2. Get the free keys, and connect the accounts you want to post to.
 3. Add your logo and pick your music, or keep the eight dark tracks that come with it.
 4. Make a test video from your computer.
@@ -90,7 +90,7 @@ Follow the [setup guide](docs/SETUP.md). In short:
 
 ## 🎨 Make it yours
 
-- **Topic:** point it at any subject with true stories behind it, such as famous hoaxes, shipwrecks or art thefts.
+- **Topic:** point it at any subject with true stories behind it, such as famous hoaxes, shipwrecks, or art thefts.
 - **Look:** one accent color on black and white. Pick your own color, and add your logo as a watermark.
 - **Voice:** an AI narrator at the pace you like, or your own voice from Telegram voice notes.
 - **Music:** eight tracks are included and credited for you. Send your own to the bot.
@@ -108,15 +108,11 @@ ShortLoom retells facts, never copies wording, and names its source in every vid
 - **You're not sure what's happening:** send `/status`. It lists what's coming up, what waits for you, and any problems.
 - **Buttons don't do anything:** see "When something breaks" in the [setup guide](docs/SETUP.md#10-when-something-breaks).
 
-## 🔒 Privacy
-
-Your channel settings, scripts and unpublished videos are encrypted, even though the code is public. The [privacy policy](PRIVACY.md) explains what ShortLoom can access on the accounts you connect, and where that data goes.
-
 ## 📄 Licenses
 
 ShortLoom is under the [MIT License](LICENSE).
 
-These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, and the Kokoro-82M voice model is under Apache 2.0.
+These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, and the Kokoro-82M voice model is under Apache 2.0. Your channel settings, scripts, and unpublished videos are encrypted, even though the code is public. The [privacy policy](PRIVACY.md) explains what ShortLoom can access on the accounts you connect, and where that data goes.
 
 Music: tracks by [Kevin MacLeod](https://incompetech.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), credited in each video's description.
 
