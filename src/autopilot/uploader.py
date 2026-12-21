@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from autopilot import github, youtube
+from autopilot import github, meta, youtube
 from autopilot.config import Config, upload_mode
 from autopilot.errors import AutopilotError, ProviderError, QuotaExceeded
 from autopilot.models import JobStatus, VideoJob, now_utc
@@ -204,7 +204,8 @@ def upload_due(config: Config, state: State, bot: Telegram, dry_run: bool = Fals
         job.attempts, job.error = 0, None
         state.save_job(job, JobStatus.UPLOADED)
         done += 1
-        shutil.rmtree(config.output_dir / job.id, ignore_errors=True)
+        if not meta.platforms(config):  # otherwise Instagram still needs the file at publish time
+            shutil.rmtree(config.output_dir / job.id, ignore_errors=True)
         if mode == "api":
             when = local_label(slot, config.channel.schedule)
             try:

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from autopilot import config as cfg
-from autopilot import github, illustrate, sealing, youtube
+from autopilot import github, illustrate, meta, sealing, youtube
 from autopilot.analytics import run_analytics
 from autopilot.errors import AutopilotError, ConfigError
 from autopilot.llm.base import build_client
@@ -20,7 +20,7 @@ from autopilot.review_bot import ReviewBot
 from autopilot.state import State
 from autopilot.stories import Scout, card_text, collect
 from autopilot.telegram import Telegram
-from autopilot.uploader import upload_due
+from autopilot.uploader import locate_video, upload_due
 from autopilot.utils.ffmpeg import find_ffmpeg
 from autopilot.utils.logging import in_public_ci, redact, setup_logging
 from autopilot.voice.kokoro_tts import KokoroVoice
@@ -131,6 +131,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             return "manual mode (weekly stats stay off until you add the YouTube keys)"
         return f"{mode} mode, {youtube.check()}"
 
+    def check_meta() -> str:
+        if not (cfg.env("META_PAGE_ID") and cfg.env("META_PAGE_TOKEN")):
+            return "off (no META_* keys; see the README)"
+        return meta.check()
+
     checks: list[tuple[str, Callable[[], str]]] = [
         ("channel.yaml", check_channel),
         ("settings.yaml", check_settings),
@@ -144,6 +149,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         ("Cloudflare", illustrate.check),
         ("Telegram", lambda: Telegram.from_env().check()),
         ("YouTube", check_upload),
+        ("Instagram, FB", check_meta),
     ]
     failed = 0
     for name, run in checks:
@@ -255,8 +261,12 @@ def cmd_review(args: argparse.Namespace) -> int:
 def cmd_upload_due(args: argparse.Namespace) -> int:
     config = cfg.load_config()
     state = _state(config, read_only=args.dry_run)
-    done = upload_due(config, state, Telegram.from_env(args.dry_run), args.dry_run)
+    bot = Telegram.from_env(args.dry_run)
+    done = upload_due(config, state, bot, args.dry_run)
     print(f"Sent out {done} videos.")
+    if not args.dry_run:
+        shared = meta.share_due(config, state, bot, locate_video)
+        print(f"Made {shared} Instagram and Facebook posts.")
     return 0
 
 

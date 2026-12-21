@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 20 December 2026
+Last updated: 21 December 2026
 
 ShortLoom is an open-source tool that makes short videos and uploads them to its owner's own YouTube channel. It isn't a public service: there are no accounts to sign up for, and it doesn't collect data from viewers or from visitors to this page.
 
@@ -16,31 +16,36 @@ ShortLoom uses YouTube API Services. When you connect your Google account, it as
 
 It never sees your Google password, and it doesn't read your email, contacts or files.
 
+If you also connect Instagram and Facebook, ShortLoom uses Meta's Graph API with a Page access token. It asks for permission to see your Pages, read their basic details, and publish Reels to your Facebook Page and to the Instagram professional account linked to it. It reads your Page's name and your Instagram username, to check that the connection works. It doesn't read your messages, comments, followers or other posts.
+
 ## How the data is used
 
 The data is used to upload your videos, send you a weekly summary, and help choose and write later videos.
 
 ## Where it is stored
 
-- **Sign-in keys** are stored in a private `.env` file on your computer. If you use GitHub Actions, they are also stored in your repository's encrypted secrets.
-- **Video IDs and statistics** are stored on your computer. If you use GitHub Actions, they are stored in your repository as an encrypted file.
+- **Sign-in keys and tokens** are stored in a private `.env` file on your computer. If you use GitHub Actions, they are also stored in your repository's encrypted secrets.
+- **Video IDs, links to your posts and statistics** are stored on your computer. If you use GitHub Actions, they are stored in your repository as an encrypted file.
 
 ## Who it is shared with
 
 ShortLoom doesn't sell your data or use it for advertising. It sends some of it to the services it needs to work:
 
 - **Google and YouTube** receive your videos, with their titles and descriptions.
+- **Meta (Instagram and Facebook)** receive your videos, with their titles and captions, if you connect them.
+- **Cloudflare** runs the relay that receives your Telegram messages and button taps, if you set it up. It keeps them until ShortLoom has collected them.
 - **Telegram** delivers the messages your bot sends you, including the weekly summary.
 - **Google Gemini and Groq**, the AI services that help write scripts, may receive the titles and opening lines of past videos, how well they did, and the average percentage watched. They don't receive your sign-in keys. Google may use what is sent to Gemini's free plan to improve its products.
 - **GitHub** runs the tool and stores the encrypted file, if you use GitHub Actions.
 
-Each service handles data under its own privacy policy. For Google and YouTube, see the [Google Privacy Policy](https://policies.google.com/privacy). By using ShortLoom with YouTube, you also agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms).
+Each service handles data under its own privacy policy. For Google and YouTube, see the [Google Privacy Policy](https://policies.google.com/privacy). For Instagram and Facebook, see the [Meta Privacy Policy](https://www.facebook.com/privacy/policy/). By using ShortLoom with YouTube, you also agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms).
 
 ## Removing access and deleting data
 
 - To disconnect ShortLoom, remove it from your [Google account's connections](https://myaccount.google.com/connections). Its sign-in keys then stop working.
+- To disconnect it from Instagram and Facebook, remove the app under [Business integrations](https://www.facebook.com/settings/?tab=business_tools) in your Facebook settings.
 - To delete stored data, delete the `state` and `output` folders and the `.env` file. If you use GitHub Actions, also delete the `state` branch, the workflow artifacts and the repository secrets.
-- Uploaded videos stay on YouTube until you delete them there. Messages stay in Telegram until you delete them.
+- Uploaded videos stay on YouTube, Instagram and Facebook until you delete them there. Messages stay in Telegram until you delete them.
 
 ## Changes and contact
 

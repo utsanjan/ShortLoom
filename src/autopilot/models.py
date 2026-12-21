@@ -118,6 +118,17 @@ class YouTubeInfo(BaseModel):
     uploaded_at: datetime | None = None
 
 
+class SocialPost(BaseModel):
+    """A Reel on Instagram or Facebook."""
+
+    id: str | None = None
+    url: str = ""
+    posted_at: datetime | None = None
+    live_at: datetime | None = None
+    attempts: int = 0
+    error: str | None = None
+
+
 class VideoJob(BaseModel):
     id: str = Field(default_factory=short_id)
     created_at: datetime = Field(default_factory=now_utc)
@@ -141,6 +152,7 @@ class VideoJob(BaseModel):
     thumbnail_frame_s: float | None = None
     metadata: VideoMetadata | None = None
     youtube: YouTubeInfo = YouTubeInfo()
+    social: dict[str, SocialPost] = {}  # "instagram" and "facebook"
     telegram_message_id: int | None = None
     approved: bool = False
     warnings: list[str] = []  # things for me to check before approving

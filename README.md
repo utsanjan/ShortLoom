@@ -8,7 +8,7 @@
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-4C7DE6?logo=python&logoColor=white)
 ![Made for YouTube Shorts](https://img.shields.io/badge/Made%20for-YouTube%20Shorts-D9733B?logo=youtubeshorts&logoColor=white)
 
-**Turns true hacker stories into YouTube Shorts.**<br>
+**Turns true hacker stories into YouTube Shorts, Instagram Reels and Facebook Reels.**<br>
 Free, self-hosted pipeline that writes, voices, and edits,<br>
 then waits for your one-tap Telegram approval, or posts by itself.
 
@@ -26,7 +26,7 @@ It's set up for true hacker stories, and the small mistakes behind them:
 4. It plans a picture for every line: ink drawings, stock footage, animated numbers, dates and quotes, and chalk line animations.
 5. It prints everything in the same style: solid black, white and one accent color. Footage turns into halftone dots, so clips from anywhere look like one channel.
 6. It edits for pace: a new picture every few seconds, zooms that land on spoken words, facts stamped on the picture, sound effects, and an ending that leads back into the opening.
-7. You get the finished video to approve.
+7. You get the finished video to approve. It then goes out at your publish time on YouTube, and on Instagram and Facebook if you connect them.
 
 Once enough videos are out, your own watch-time numbers guide the next scripts: the writer sees which openings held viewers and which lost them.
 
@@ -37,8 +37,8 @@ Setup takes under an hour. Everything used here has a free tier.
 You need Python 3.11 or newer.
 
 ```bash
-git clone https://github.com/utsanjan/shortloom.git
-cd shortloom
+git clone https://github.com/utsanjan/ShortLoom.git
+cd ShortLoom
 python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
@@ -74,7 +74,7 @@ Put each one in `.env`.
 | `PIXABAY_API_KEY` | [Pixabay API page](https://pixabay.com/api/docs/): log in, and the key appears under **Parameters**. Used when Coverr has nothing that fits |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | For the ink drawings. Without them, scenes use footage and line animations instead. In the [Cloudflare dashboard](https://dash.cloudflare.com/), open **Workers AI → Use REST API**, choose **Create a Workers AI API Token**, and copy both values. The free plan is enough |
 | `TELEGRAM_BOT_TOKEN` | Message [@BotFather](https://t.me/BotFather) and send `/newbot` |
-| `TELEGRAM_CHAT_ID` | Send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `message.chat.id` |
+| `TELEGRAM_CHAT_ID` | Send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `message.chat.id`. Do this before setting up the relay (step 9), which takes over those messages |
 
 On Gemini's free tier, Google may use your prompts to improve its products.
 
@@ -92,9 +92,21 @@ You can skip this and start in manual mode, where the bot sends you each approve
 
 You don't need YouTube's API audit. Until 2 November 2026, videos uploaded by unaudited projects were locked to private, but [YouTube has removed that rule](https://developers.google.com/youtube/v3/revision_history). The default limit is [100 uploads a day](https://developers.google.com/youtube/v3/determine_quota_cost).
 
+### Also post to Instagram and Facebook
+
+Each approved video can also go out as a Reel on your Facebook Page and on the Instagram account linked to it, at the same time as on YouTube. Facebook schedules it ahead; Instagram can't, so its Reel is posted at that time by the next review run. It's free, and needs an Instagram professional account (Business or Creator) linked to a Facebook Page. Meta can't post to a personal Facebook profile.
+
+1. On [Meta for Developers](https://developers.facebook.com/apps/), create an app of type **Business**, and add the products **Facebook Login for Business** and **Instagram**.
+2. Under **App settings → Basic**, copy the app ID and secret into `.env` as `META_APP_ID` and `META_APP_SECRET`. Fill in the privacy policy URL with this repo's [PRIVACY.md](PRIVACY.md), then switch the app to **Live**. In development mode, Facebook posts are visible only to you.
+3. Open the [Graph API Explorer](https://developers.facebook.com/tools/explorer/), pick your app, and add the permissions `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish` and `business_management`. Click **Generate Access Token**, and tick your Page and Instagram account when asked. Put the token in `.env` as `META_USER_TOKEN`.
+4. Run `python scripts/get_meta_token.py`. It swaps that one-hour token for a Page token that doesn't expire, and saves `META_PAGE_ID`, `META_PAGE_TOKEN` and `META_IG_USER_ID` to `.env`.
+5. Run `python -m autopilot check`, and add those three to your GitHub secrets.
+
+You don't need Meta's app review for your own Page and account. To stop posting to one of them, set `share.instagram` or `share.facebook` to `false` in `config/settings.yaml`. If you change your Facebook password, run steps 3 and 4 again.
+
 ## 5. Watermark
 
-To put your logo in the top-right corner of every video, save it as `assets/brand/watermark.png`: white on a transparent background, with a thin black outline so it shows on white footage too, about 280 pixels wide. It's shown 72 pixels wide at 60% strength. Git ignores the folder, so your logo never reaches the public repo. GitHub gets it from a secret instead (step 8).
+To put your logo in the top-right corner of every video, save it as `assets/brand/watermark.png`: white on a transparent background, with a thin black outline so it shows on white footage too, about 280 pixels wide. It's shown 56 pixels wide at 60% strength. Git ignores the folder, so your logo never reaches the public repo. GitHub gets it from a secret instead (step 8).
 
 ## 6. Music
 
@@ -124,13 +136,13 @@ The repo can be public. Your channel settings, scripts, ideas, story choices and
 1. Run `python -m autopilot new-key` and save the result somewhere safe, such as a password manager. Without it, the saved state can't be opened.
 2. Push the repo to GitHub.
 3. Under **Settings → Secrets and variables → Actions**, add these **secrets**:
-   - every key from `.env`, except `UPLOAD_MODE` and `FFMPEG_BIN`
+   - every key from `.env`, except `UPLOAD_MODE` and `FFMPEG_BIN`, and the ones only your computer uses: `META_APP_ID`, `META_APP_SECRET`, `GITHUB_DISPATCH_TOKEN` and `TELEGRAM_WEBHOOK_SECRET`
    - `AUTOPILOT_KEY`: the key from step 1
    - `CHANNEL_YAML`: the full contents of your `config/channel.yaml`. Update this secret whenever you change the file.
    - `WATERMARK_PNG`, if you use a watermark: run `base64 -i assets/brand/watermark.png | pbcopy` and paste the result.
 4. On the **Variables** tab, add `UPLOAD_MODE` (`manual` or `api`).
-5. Run **Actions → Produce videos → Run workflow**. Pick a take on Telegram, then run **Review and upload**, which starts the video. Approve it, then run **Review and upload** again.
-6. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do.
+5. Run **Actions → Produce videos → Run workflow**, and pick a take on Telegram. With the relay (step 9), each tap starts the next run by itself. Without it, run **Review and upload** after each tap: once to start the video, and again after you approve it.
+6. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do. They make new videos twice a day, and post Instagram Reels at their publish time.
 
 A private repo also works, but it only gets 2,000 free minutes a month. Change the schedule in `review.yml` to every two or three hours.
 
@@ -159,7 +171,7 @@ Pick a take on the stories that arrive, and review the finished videos. With the
 
 **Before you approve a video, open the source link in the message.** Numbers are checked automatically, and an AI compares every sentence with the source, but it can still miss a wrong meaning. These stories are about real people, so be sure about anything that makes someone look guilty.
 
-Approved videos go out at your next publish slot. If you add news feeds, set `publish: "soon"` in `config/settings.yaml` to publish about 30 minutes after the upload instead.
+Approved videos go out at your next publish slot, on YouTube and on Instagram and Facebook if you connected them. The bot sends you a link to each post. If you add news feeds, set `publish: "soon"` in `config/settings.yaml` to publish about 30 minutes after the upload instead.
 
 | Send the bot | What happens |
 |---|---|
@@ -182,7 +194,7 @@ Send `/auto` to your bot and tap **Turn on**. ShortLoom then picks the stories a
 
 - A video with a ⚠️ warning still waits for your tap, because nobody else would check it. The next videos go ahead without it.
 - It needs `UPLOAD_MODE=api`. In manual mode, the bot can only send you the files.
-- Uploads stay private until their publish time, so you can still delete one in YouTube Studio before then.
+- Uploads stay private until their publish time, so you can still delete one in YouTube Studio before then. The same goes for Facebook, where Reels are scheduled. Instagram posts go up at the publish time.
 - YouTube doesn't pay for [mass-produced videos](https://support.google.com/youtube/answer/1311392), and automatic videos carry no opinion you picked yourself. Choosing takes yourself is safer if you want to earn from the channel.
 
 ## When something breaks
@@ -194,6 +206,8 @@ Send `/auto` to your bot and tap **Turn on**. ShortLoom then picks the stories a
 - **No stories arrive:** run `python -m autopilot stories --list` to see whether the sources are working.
 - **AUTOPILOT_KEY does not match:** the secret changed. Put the original key back, or delete the `state` branch to start fresh.
 - **Rendered file is gone:** GitHub keeps videos for 14 days, so review them before then.
+- **Taps don't do anything:** run `python -m autopilot check`. If the relay is down, run `python scripts/setup_relay.py` again. If the GitHub token has expired, make a new one first (step 9).
+- **Instagram or Facebook fails:** the bot tells you after three tries, and YouTube isn't affected. Run `python -m autopilot check`. If the Meta token stopped working, for example after a password change, redo steps 3 and 4 of "Also post to Instagram and Facebook".
 
 ## Where the stories come from
 
@@ -205,12 +219,14 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 
 ## Privacy
 
-The [privacy policy](PRIVACY.md) explains what ShortLoom can access on your YouTube account, and where that data goes. Google may ask for its link when you set up the sign-in screen.
+The [privacy policy](PRIVACY.md) explains what ShortLoom can access on your YouTube, Instagram and Facebook accounts, and where that data goes. Google and Meta ask for its link when you set up their apps.
 
 ## Licenses
 
 ShortLoom is under the [MIT License](LICENSE).
 
 These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, and the Kokoro-82M voice model is under Apache 2.0.
+
+Music: tracks by [Kevin MacLeod](https://incompetech.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), credited in each video's description.
 
 Stock footage: [Videos by Coverr](https://coverr.co), under the [Coverr License](https://coverr.co/license), and videos from [Pixabay](https://pixabay.com), under the [Pixabay Content License](https://pixabay.com/service/license-summary/). Each source a video uses is credited in its description automatically. Coverr's free API requires that credit, so keep it there if you edit the description.

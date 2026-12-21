@@ -187,6 +187,13 @@ class StorySettings(Strict):
     avoid_domains: list[str] = []
 
 
+class ShareSettings(Strict):
+    """Where else each video goes, once the META_* keys are set."""
+
+    instagram: bool = True
+    facebook: bool = True
+
+
 class Settings(Strict):
     video: VideoSettings = VideoSettings()
     audio: AudioSettings = AudioSettings()
@@ -195,6 +202,7 @@ class Settings(Strict):
     broll: BrollSettings = BrollSettings()
     dedupe: DedupeSettings = DedupeSettings()
     youtube: YouTubeSettings = YouTubeSettings()
+    share: ShareSettings = ShareSettings()
     stories: StorySettings = StorySettings()
 
 

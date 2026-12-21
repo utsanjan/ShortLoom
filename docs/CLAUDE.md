@@ -1,6 +1,6 @@
 # ShortLoom
 
-A Python pipeline that writes, voices and renders YouTube Shorts, sends each one to the owner on Telegram, and uploads only what they approve. `PLAN.md` is the full spec; `README.md` is the setup guide.
+A Python pipeline that writes, voices and renders YouTube Shorts, sends each one to the owner on Telegram, and uploads only what they approve, to YouTube and optionally to Instagram and Facebook. `PLAN.md` is the full spec; `README.md` is the setup guide.
 
 ## Hard rules (these protect monetization)
 
@@ -36,6 +36,7 @@ A Python pipeline that writes, voices and renders YouTube Shorts, sends each one
 - `graphics.py` draws the animated graphics (number, compare, list, timeline, quote). The LLM attaches them to scenes, and `graphic_problem` in `scriptwriter.py` drops any with a fact or quote that isn't in the source.
 - `effects.py` plans the pace: snap zooms on spoken words, and sound effects made with NumPy, so there's nothing to license. Cuts are hard, because every kind of scene has its own entrance: drawings draw themselves, clips grow out of their dots, graphics slide in.
 - The watermark is the first PNG in `assets/brand/`, which is git-ignored because the logo identifies the channel. In CI, `unseal` writes it from the `WATERMARK_PNG` secret (base64).
+- `meta.py` posts approved videos as Reels on a Facebook Page and its linked Instagram account, with one Page token (Graph API, "Instagram API with Facebook Login", resumable uploads to rupload.facebook.com). Facebook is scheduled for the YouTube time; Instagram can't schedule, so `share_due` posts it once that time has passed, from `upload-due`. Each platform is tried 3 times, then I'm told. `scripts/get_meta_token.py` turns a short-lived token into a Page token that doesn't expire.
 - `cards.py` makes the hook and the stamps (facts of 1 to 3 words that land on a picture), and `captions.py` the strip with the spoken words near the top.
 - `motion.py` draws the line animations: thin chalk lines and one bright dot. The LLM picks one per scene from `MOTIONS` by meaning. The dot carries over between neighboring line scenes. Text, graphics and line animations are small on purpose (`SCALE`, `ROOM`, `TITLE_SIZE`), matched to the references the owner picked. Don't enlarge them to fill the frame. To add a motion, write a function that draws on a `Stage` and returns where the dot is, then describe it in `MOTIONS`.
 - Colors must be converted with BT.709 and tagged (`COLORS`, `TO_VIDEO` in `utils/ffmpeg.py`, `CARD` in `render.py`), or players show a different accent color. `test_e2e.py` measures it in the finished video.
