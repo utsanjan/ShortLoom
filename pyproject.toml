@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "autopilot"
 version = "0.1.0"
-description = "Human-reviewed YouTube Shorts pipeline"
+description = "Human-reviewed pipeline for short story videos"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dynamic = ["dependencies"]

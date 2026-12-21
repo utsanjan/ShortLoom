@@ -6,11 +6,11 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2E9E7A)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-4C7DE6?logo=python&logoColor=white)
-![Made for YouTube Shorts](https://img.shields.io/badge/Made%20for-YouTube%20Shorts-D9733B?logo=youtubeshorts&logoColor=white)
+![Made for short videos](https://img.shields.io/badge/Made%20for-short%20videos-D9733B)
 
-**Turns true hacker stories into YouTube Shorts, Instagram Reels and Facebook Reels.**<br>
+**Turns true stories into short vertical videos, and posts them wherever you connect.**<br>
 Free, self-hosted pipeline that writes, voices, and edits,<br>
-then waits for your one-tap Telegram approval, or posts by itself.
+then waits for your one-tap approval, or posts by itself.
 
 </div>
 
@@ -18,15 +18,15 @@ then waits for your one-tap Telegram approval, or posts by itself.
 
 ## How it works
 
-It's set up for true hacker stories, and the small mistakes behind them:
+It's set up for true stories, told in under a minute:
 
-1. Twice a day, it reads the latest hacking news, plus Wikipedia articles and closed US court cases about hacks, spies, heists and scams, and picks the stories a stranger would stop for.
+1. Twice a day, it reads news feeds, Wikipedia articles and closed US court cases on the topics you choose, and picks the stories a stranger would stop for.
 2. It sends you each story with three possible takes. You tap one, or reply with your own.
 3. It writes the narration, edits it, and checks it against the article sentence by sentence. Anything it can't confirm is fixed, or pointed out to you.
 4. It plans a picture for every line: ink drawings, stock footage, animated numbers, dates and quotes, and chalk line animations.
 5. It prints everything in the same style: solid black, white and one accent color. Footage turns into halftone dots, so clips from anywhere look like one channel.
 6. It edits for pace: a new picture every few seconds, zooms that land on spoken words, facts stamped on the picture, sound effects, and an ending that leads back into the opening.
-7. You get the finished video to approve. It then goes out at your publish time on YouTube, and on Instagram and Facebook if you connect them.
+7. You get the finished video to approve. It then goes out at your publish time, on every account you connected.
 
 Once enough videos are out, your own watch-time numbers guide the next scripts: the writer sees which openings held viewers and which lost them.
 
@@ -80,7 +80,9 @@ On Gemini's free tier, Google may use your prompts to improve its products.
 
 Gemini's better models only answer 20 free requests a day each. That's why `config/settings.yaml` lists several models: when one is busy or used up, the next takes over. A video needs 5 to 9 requests.
 
-## 4. Connect YouTube
+## 4. Connect your accounts
+
+### Google
 
 You can skip this and start in manual mode, where the bot sends you each approved file with its title, description and tags to upload yourself.
 
@@ -92,7 +94,7 @@ You can skip this and start in manual mode, where the bot sends you each approve
 
 You don't need YouTube's API audit. Until 2 November 2026, videos uploaded by unaudited projects were locked to private, but [YouTube has removed that rule](https://developers.google.com/youtube/v3/revision_history). The default limit is [100 uploads a day](https://developers.google.com/youtube/v3/determine_quota_cost).
 
-### Also post to Instagram and Facebook
+### Meta (optional)
 
 Each approved video can also go out as a Reel on your Facebook Page and on the Instagram account linked to it, at the same time as on YouTube. Facebook schedules it ahead; Instagram can't, so its Reel is posted at that time by the next review run. It's free, and needs an Instagram professional account (Business or Creator) linked to a Facebook Page. Meta can't post to a personal Facebook profile.
 
@@ -142,7 +144,7 @@ The repo can be public. Your channel settings, scripts, ideas, story choices and
    - `WATERMARK_PNG`, if you use a watermark: run `base64 -i assets/brand/watermark.png | pbcopy` and paste the result.
 4. On the **Variables** tab, add `UPLOAD_MODE` (`manual` or `api`).
 5. Run **Actions → Produce videos → Run workflow**, and pick a take on Telegram. With the relay (step 9), each tap starts the next run by itself. Without it, run **Review and upload** after each tap: once to start the video, and again after you approve it.
-6. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do. They make new videos twice a day, and post Instagram Reels at their publish time.
+6. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do. They make new videos twice a day, and post to accounts that can't schedule at their publish time.
 
 A private repo also works, but it only gets 2,000 free minutes a month. Change the schedule in `review.yml` to every two or three hours.
 
@@ -171,7 +173,7 @@ Pick a take on the stories that arrive, and review the finished videos. With the
 
 **Before you approve a video, open the source link in the message.** Numbers are checked automatically, and an AI compares every sentence with the source, but it can still miss a wrong meaning. These stories are about real people, so be sure about anything that makes someone look guilty.
 
-Approved videos go out at your next publish slot, on YouTube and on Instagram and Facebook if you connected them. The bot sends you a link to each post. If you add news feeds, set `publish: "soon"` in `config/settings.yaml` to publish about 30 minutes after the upload instead.
+Approved videos go out at your next publish slot, on every account you connected. The bot sends you a link to each post. If you add news feeds, set `publish: "soon"` in `config/settings.yaml` to publish about 30 minutes after the upload instead.
 
 | Send the bot | What happens |
 |---|---|
@@ -195,7 +197,7 @@ Send `/auto` to your bot and tap **Turn on**. ShortLoom then picks the stories a
 - A video with a ⚠️ warning still waits for your tap, because nobody else would check it. The next videos go ahead without it.
 - It needs `UPLOAD_MODE=api`. In manual mode, the bot can only send you the files.
 - Uploads stay private until their publish time, so you can still delete one in YouTube Studio before then. The same goes for Facebook, where Reels are scheduled. Instagram posts go up at the publish time.
-- YouTube doesn't pay for [mass-produced videos](https://support.google.com/youtube/answer/1311392), and automatic videos carry no opinion you picked yourself. Choosing takes yourself is safer if you want to earn from the channel.
+- Platforms such as YouTube don't pay for [mass-produced videos](https://support.google.com/youtube/answer/1311392), and automatic videos carry no opinion you picked yourself. Choosing takes yourself is safer if you want to earn from the channel.
 
 ## When something breaks
 
@@ -207,7 +209,7 @@ Send `/auto` to your bot and tap **Turn on**. ShortLoom then picks the stories a
 - **AUTOPILOT_KEY does not match:** the secret changed. Put the original key back, or delete the `state` branch to start fresh.
 - **Rendered file is gone:** GitHub keeps videos for 14 days, so review them before then.
 - **Taps don't do anything:** run `python -m autopilot check`. If the relay is down, run `python scripts/setup_relay.py` again. If the GitHub token has expired, make a new one first (step 9).
-- **Instagram or Facebook fails:** the bot tells you after three tries, and YouTube isn't affected. Run `python -m autopilot check`. If the Meta token stopped working, for example after a password change, redo steps 3 and 4 of "Also post to Instagram and Facebook".
+- **Posting to Meta fails:** the bot tells you after three tries, and your other accounts aren't affected. Run `python -m autopilot check`. If the Meta token stopped working, for example after a password change, redo steps 3 and 4 of "Meta (optional)" in step 4.
 
 ## Where the stories come from
 
@@ -219,7 +221,7 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 
 ## Privacy
 
-The [privacy policy](PRIVACY.md) explains what ShortLoom can access on your YouTube, Instagram and Facebook accounts, and where that data goes. Google and Meta ask for its link when you set up their apps.
+The [privacy policy](PRIVACY.md) explains what ShortLoom can access on the accounts you connect, and where that data goes. Google and Meta ask for its link when you set up their apps.
 
 ## Licenses
 
