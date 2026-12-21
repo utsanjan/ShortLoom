@@ -71,7 +71,7 @@ def main() -> None:
         set_key(ENV, "META_IG_USER_ID", instagram["id"], quote_mode="never")
     unset_key(ENV, "META_USER_TOKEN")
     print(f"Saved the token for the Page “{page['name']}”.")
-    print("It never expires." if expiry == 0 else "Warning: this token expires. See the README.")
+    print("It never expires." if expiry == 0 else "Warning: this token expires. See docs/SETUP.md.")
     if instagram.get("username"):
         print(f"Instagram: @{instagram['username']}")
     else:

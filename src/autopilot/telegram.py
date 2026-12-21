@@ -206,7 +206,7 @@ class Telegram:
                 )
             return (
                 f"@{bot['username']} can reach your chat, but taps can get lost without the "
-                "relay. See the README"
+                "relay. See docs/SETUP.md"
             )
         if hook.get("url") != f"{self.relay}/telegram":
             raise ConfigError("the bot doesn't send updates to the relay. Run setup_relay.py")

@@ -1,6 +1,6 @@
 # ShortLoom
 
-A Python pipeline that writes, voices and renders YouTube Shorts, sends each one to the owner on Telegram, and uploads only what they approve, to YouTube and optionally to Instagram and Facebook. `PLAN.md` is the full spec; `README.md` is the setup guide.
+A Python pipeline that writes, voices and renders YouTube Shorts, sends each one to the owner on Telegram, and uploads only what they approve, to YouTube and optionally to Instagram and Facebook. `PLAN.md` is the full spec. `README.md` is for people using ShortLoom; `docs/SETUP.md` holds the setup steps and technical details.
 
 ## Hard rules (these protect monetization)
 

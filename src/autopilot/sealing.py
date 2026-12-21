@@ -65,7 +65,7 @@ def unseal(root: Path) -> None:
         try:
             (brand / "watermark.png").write_bytes(base64.b64decode(logo, validate=True))
         except binascii.Error as exc:
-            raise ConfigError("WATERMARK_PNG is not valid base64. See the README") from exc
+            raise ConfigError("WATERMARK_PNG is not valid base64. See docs/SETUP.md") from exc
 
 
 def seal_state(root: Path) -> bool:

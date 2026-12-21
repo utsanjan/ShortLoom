@@ -133,7 +133,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     def check_meta() -> str:
         if not (cfg.env("META_PAGE_ID") and cfg.env("META_PAGE_TOKEN")):
-            return "off (no META_* keys; see the README)"
+            return "off (no META_* keys; see docs/SETUP.md)"
         return meta.check()
 
     checks: list[tuple[str, Callable[[], str]]] = [
