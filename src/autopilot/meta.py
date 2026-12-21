@@ -123,8 +123,9 @@ def post_facebook(video: Path, text: str, publish_at: datetime, job_id: str | No
 
 
 def post_instagram(
-    video: Path, text: str, job_id: str | None, sleep: Any = time.sleep
+    video: Path, text: str, job_id: str | None, sleep: Any = time.sleep, feed: bool = False
 ) -> SocialPost:
+    """With `feed` off, the Reel goes to the Reels tab only, not the grid or followers' feeds."""
     account = env("META_IG_USER_ID")
     container = _graph(
         "POST",
@@ -134,7 +135,7 @@ def post_instagram(
             "media_type": "REELS",
             "upload_type": "resumable",
             "caption": text,
-            "share_to_feed": True,
+            "share_to_feed": feed,
         },
     )["id"]
     _upload(f"{RUPLOAD}/ig-api-upload/{VERSION}/{container}", video, job_id)
@@ -193,7 +194,9 @@ def share_due(
                 job.social[platform] = (
                     post_facebook(video, text, job.youtube.publish_at, job.id)
                     if platform == "facebook"
-                    else post_instagram(video, text, job.id)
+                    else post_instagram(
+                        video, text, job.id, feed=config.settings.share.instagram_feed
+                    )
                 )
             except AutopilotError as exc:
                 post.attempts += 1

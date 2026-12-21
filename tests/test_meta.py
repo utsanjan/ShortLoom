@@ -97,6 +97,7 @@ def test_instagram_publishes_when_the_time_has_come(fake, config, state, bot, sc
     post = meta.post_instagram(video, meta.caption(job), job.id, sleep=sleep)
     create = fake.calls[0][2]["json"]
     assert create["media_type"] == "REELS" and create["upload_type"] == "resumable"
+    assert create["share_to_feed"] is False  # the Reels tab only, unless asked otherwise
     assert fake.calls[1][1] == "https://rupload.facebook.com/ig-api-upload/v27.0/container"
     assert waits == [meta.POLL_SECONDS]
     assert post.id == "igmedia" and post.url == "https://www.instagram.com/reel/abc/"
@@ -136,3 +137,12 @@ def test_captions_fit_instagram(make_job):
     job = make_job(JobStatus.UPLOADED)
     job.metadata.description = "x" * 3000
     assert len(meta.caption(job)) == meta.MAX_CAPTION
+
+
+def test_instagram_feed_can_be_switched_back_on(fake, config, state, bot, scheduled):
+    job, video = scheduled(-0.1)
+    job.social["facebook"] = SocialPost(id="done")
+    config.settings.share.instagram_feed = True
+    assert meta.share_due(config, state, bot, lambda j, c: video) == 1
+    create = next(call[2]["json"] for call in fake.calls if call[1].endswith("/media"))
+    assert create["share_to_feed"] is True

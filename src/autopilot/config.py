@@ -192,6 +192,8 @@ class ShareSettings(Strict):
 
     instagram: bool = True
     facebook: bool = True
+    # Off: Instagram Reels go to the Reels tab only, not the profile grid or followers' feeds.
+    instagram_feed: bool = False
 
 
 class Settings(Strict):
