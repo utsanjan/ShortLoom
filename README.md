@@ -5,10 +5,10 @@
 # ShortLoom
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-2E9E7A)](LICENSE)
-![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-4C7DE6?logo=python&logoColor=white)
-![Made for short videos](https://img.shields.io/badge/Made%20for-short%20videos-D9733B)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-D9733B?logo=python&logoColor=white)
+![Approve on Telegram](https://img.shields.io/badge/Approve%20on-Telegram-4C7DE6?logo=telegram&logoColor=white)
 
-**Turns true stories into short vertical videos, and posts them wherever you connect.**<br>
+**Turns true stories into short vertical videos.**<br>
 Free, self-hosted pipeline that writes, voices, and edits,<br>
 then waits for your one-tap approval, or posts by itself.
 
