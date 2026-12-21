@@ -154,7 +154,9 @@ class VideoJob(BaseModel):
     youtube: YouTubeInfo = YouTubeInfo()
     social: dict[str, SocialPost] = {}  # "instagram" and "facebook"
     telegram_message_id: int | None = None
+    progress_message_id: int | None = None  # the message that shows how far along it is
     approved: bool = False
+    cancel_requested: bool = False  # I tapped Cancel; upload-due takes it down
     warnings: list[str] = []  # things for me to check before approving
     attempts: int = 0
     error: str | None = None
@@ -218,10 +220,21 @@ class BotState(BaseModel):
     offset: int = 0
     paused: bool = False
     auto: bool = False  # choose takes and publish without asking me
+    auto_approve: bool = False  # I pick the takes, but finished videos go out without my tap
     awaiting_title_for: str | None = None
     produce_requested: bool = False
     uploads_blocked_until: datetime | None = None
+    nudged_at: datetime | None = None  # when I was last reminded that nothing is lined up
     music: list[MusicTrack] = []
+
+    @property
+    def skips_review(self) -> bool:
+        """Finished videos go out without my tap, unless they carry a warning."""
+        return self.auto or self.auto_approve
+
+    @property
+    def auto_mode(self) -> str:
+        return "on" if self.auto else "approve" if self.auto_approve else "off"
 
 
 class VideoStats(BaseModel):

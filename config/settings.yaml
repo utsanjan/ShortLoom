@@ -42,7 +42,7 @@ youtube: { privacy_on_upload: "private", use_publish_at: true, made_for_kids: fa
 stories:
   enabled: true              # false: make up topics for the niche instead of finding real stories
   stories_per_run: 3         # how many stories can wait for your choice at once
-  keep_days: 14              # a story you haven't answered by then is dropped
+  keep_days: 5               # a story you haven't answered by then is dropped
   min_interest: 7            # 0 to 10, how likely a stranger is to stop for it
   publish: "slots"           # "slots": wait for a publish slot. "soon": about 30 minutes after upload, for news
   max_age_hours: 48          # for feeds. Wikipedia's stories and court cases don't get old

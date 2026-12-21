@@ -12,9 +12,12 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
+# Lets 🗑 Cancel delete a scheduled upload. Older sign-ins lack it, so it's asked for only then.
+DELETE_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
+SIGN_IN_SCOPES = [*SCOPES, DELETE_SCOPE]
 
 
-def _client(name: str, version: str) -> Any:
+def _client(name: str, version: str, scopes: list[str] = SCOPES) -> Any:
     from google.auth.exceptions import GoogleAuthError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
@@ -29,7 +32,7 @@ def _client(name: str, version: str) -> Any:
         token_uri="https://oauth2.googleapis.com/token",
         client_id=client_id,
         client_secret=secret,
-        scopes=SCOPES,
+        scopes=scopes,
     )
     try:
         credentials.refresh(Request())
@@ -47,6 +50,24 @@ def data_api() -> Any:
 
 def analytics_api() -> Any:
     return _client("youtubeAnalytics", "v2")
+
+
+def delete_video(video_id: str) -> None:
+    """Take down an upload. A video that is already gone counts as done."""
+    from googleapiclient.errors import HttpError
+
+    try:
+        api = _client("youtube", "v3", [DELETE_SCOPE])
+    except ProviderError as exc:
+        raise ProviderError(
+            "your YouTube sign-in can't delete videos yet. Run scripts/get_youtube_token.py "
+            "again and save the new YOUTUBE_REFRESH_TOKEN, so Cancel works next time"
+        ) from exc
+    try:
+        api.videos().delete(id=video_id).execute()
+    except HttpError as exc:
+        if exc.resp.status != 404:
+            raise ProviderError(f"YouTube: {exc.reason}") from exc
 
 
 def check() -> str:

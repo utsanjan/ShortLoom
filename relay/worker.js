@@ -72,7 +72,19 @@ export function reaction(data) {
     case "title":
       return { text: "✏️ Send me the new title" };
     case "auto":
-      return { text: second === "on" ? "🤖 Turning automatic mode on" : "✋ Turning automatic mode off" };
+      return {
+        text: { on: "🤖 Turning on full autopilot", approve: "✅ Turning on auto-approve" }[second] ||
+          "✋ Turning automatic mode off",
+      };
+    case "cancel":
+      return { text: "One moment…" };
+    case "retry":
+      return { text: "🔁 Trying again", buttons: done("🔁 Trying again") };
+    case "menu":
+      return {
+        text: { next: "🎬 Starting a video", pause: "⏸ Pausing", resume: "▶️ Resuming" }[second] ||
+          "One moment…",
+      };
     case "noop":
       return { text: "Already done" };
     default:

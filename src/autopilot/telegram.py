@@ -19,6 +19,7 @@ MAX_CAPTION = 1024
 MAX_TEXT = 4096
 
 Buttons = list[list[tuple[str, str]]]  # rows of (label, callback data)
+Keyboard = list[list[str]]  # rows of button labels that stay under the text box
 
 
 def _clip(text: str, limit: int) -> str:
@@ -67,7 +68,15 @@ class Telegram:
         )
         return response.json()["result"]
 
-    def send_message(self, text: str, buttons: Buttons | None = None) -> int | None:
+    def send_message(
+        self,
+        text: str,
+        buttons: Buttons | None = None,
+        *,
+        keyboard: Keyboard | None = None,
+        reply_to: int | None = None,
+    ) -> int | None:
+        """`keyboard` stays under the text box until replaced; `reply_to` quotes a message."""
         if self.dry_run:
             log.info("Dry run: would send a Telegram message: %s", _clip(text, 200))
             return None
@@ -78,7 +87,30 @@ class Telegram:
         }
         if buttons:
             payload["reply_markup"] = _markup(buttons)
+        elif keyboard:
+            payload["reply_markup"] = {
+                "keyboard": [[{"text": label} for label in row] for row in keyboard],
+                "resize_keyboard": True,
+                "is_persistent": True,
+            }
+        if reply_to:
+            payload["reply_parameters"] = {
+                "message_id": reply_to,
+                "allow_sending_without_reply": True,
+            }
         return self.call("sendMessage", json=payload)["message_id"]
+
+    def edit_message(self, message_id: int, text: str, buttons: Buttons | None = None) -> None:
+        self._best_effort(
+            "editMessageText",
+            {
+                "chat_id": self.chat_id,
+                "message_id": message_id,
+                "text": _clip(text, MAX_TEXT),
+                "link_preview_options": {"is_disabled": True},
+                "reply_markup": _markup(buttons),
+            },
+        )
 
     def send_video(self, path: Path, caption: str, buttons: Buttons | None = None) -> int | None:
         if self.dry_run:
@@ -146,6 +178,16 @@ class Telegram:
         self._best_effort(
             "editMessageReplyMarkup",
             {"chat_id": self.chat_id, "message_id": message_id, "reply_markup": _markup(buttons)},
+        )
+
+    def set_commands(self, commands: list[tuple[str, str]]) -> None:
+        """Fill Telegram's "/" menu, for my chat only."""
+        self._best_effort(
+            "setMyCommands",
+            {
+                "commands": [{"command": name, "description": text} for name, text in commands],
+                "scope": {"type": "chat", "chat_id": self.chat_id},
+            },
         )
 
     def download_file(self, file_id: str, dest: Path) -> Path:

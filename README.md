@@ -21,7 +21,7 @@ then waits for your one-tap approval, or posts by itself.
 It's set up for true stories, told in under a minute:
 
 1. Twice a day, it reads news feeds, Wikipedia articles and closed US court cases on the topics you choose, and picks the stories a stranger would stop for.
-2. It sends you each story with three possible takes. You tap one, or reply with your own.
+2. It sends you each story with up to three takes, each on its own button. You tap one, or reply with your own.
 3. It writes the narration, edits it, and checks it against the article sentence by sentence. Anything it can't confirm is fixed, or pointed out to you.
 4. It plans a picture for every line: ink drawings, stock footage, animated numbers, dates and quotes, and chalk line animations.
 5. It prints everything in the same style: solid black, white and one accent color. Footage turns into halftone dots, so clips from anywhere look like one channel.
@@ -89,7 +89,7 @@ You can skip this and start in manual mode, where the bot sends you each approve
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project. Enable **YouTube Data API v3** and **YouTube Analytics API**.
 2. Set up the OAuth consent screen and add your Google account as a test user. Then set the publishing status to **In production**. If you leave it in Testing, the sign-in expires every 7 days.
 3. Create an OAuth client of type **Desktop app**. Put its ID and secret in `.env` as `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`.
-4. Run `python scripts/get_youtube_token.py`. Google will warn that the app is unverified, which is expected because you're its only user. Save the printed token as `YOUTUBE_REFRESH_TOKEN`.
+4. Run `python scripts/get_youtube_token.py`. Google will warn that the app is unverified, which is expected because you're its only user. Save the printed token as `YOUTUBE_REFRESH_TOKEN`. Besides uploading and reading stats, it asks to manage your videos, so that 🗑 Cancel can delete a scheduled upload. If you made your token before Cancel existed, run the script again and save the new token in `.env` and in GitHub secrets.
 5. Set `UPLOAD_MODE=api`.
 
 You don't need YouTube's API audit. Until 2 November 2026, videos uploaded by unaudited projects were locked to private, but [YouTube has removed that rule](https://developers.google.com/youtube/v3/revision_history). The default limit is [100 uploads a day](https://developers.google.com/youtube/v3/determine_quota_cost).
@@ -169,19 +169,23 @@ Your bot then answers each tap at once, and its full reply follows within a minu
 
 ## Every day
 
-Pick a take on the stories that arrive, and review the finished videos. With the relay (step 9), each tap is answered at once and takes effect within a minute or two. Without it, taps wait for the next scheduled review, and Telegram may drop them. Stories expire after 14 days.
+Pick a take on the stories that arrive, and review the finished videos. With the relay (step 9), each tap is answered at once and takes effect within a minute or two. Without it, taps wait for the next scheduled review, and Telegram may drop them. Stories you don't answer are dropped after 5 days (`keep_days`). If nothing is lined up for the next publish time, the bot reminds you once a day.
 
 **Before you approve a video, open the source link in the message.** Numbers are checked automatically, and an AI compares every sentence with the source, but it can still miss a wrong meaning. These stories are about real people, so be sure about anything that makes someone look guilty.
 
-Approved videos go out at your next publish slot, on every account you connected. The bot sends you a link to each post. If you add news feeds, set `publish: "soon"` in `config/settings.yaml` to publish about 30 minutes after the upload instead.
+While a video is made, one message shows how far along it is. If it fails, the bot says why and what to do, with a **🔁 Try again** button.
+
+Approved videos go out at your next publish slot, on every account you connected. The bot sends you a link to each post. Changed your mind? **↩️ Undo** under the approval puts the video back in review, and **🗑 Cancel** under the upload notice takes it down everywhere before it goes live. If you add news feeds, set `publish: "soon"` in `config/settings.yaml` to publish about 30 minutes after the upload instead.
 
 | Send the bot | What happens |
 |---|---|
 | A tap on a story | Makes the video with that take, or skips the story |
 | A reply to a story | Uses your own take, or the source you link to |
 | `idea: ...` | Saved, and used before the stories |
-| `/status` | Shows the queue and upcoming publish times |
-| `/auto` | Shows automatic mode, with a button to turn it on or off |
+| `/help` | Explains every button, command and message the bot understands, and adds the 📊 Status, 🎬 Make one, 🤖 Mode and 📖 Help buttons under the text box |
+| `/status` | What's going live and when, what waits for you, and any problems, with buttons to make a video, pause or change mode |
+| `/stories` | Points at each story still waiting for a take, and when it's dropped |
+| `/auto` | Shows automatic mode, with buttons to switch between full autopilot, auto-approve and off |
 | `/next` | Makes a video now |
 | `/pause`, `/resume` | Stops or restarts producing and uploading |
 | An audio file | Added to the music library |
@@ -192,11 +196,16 @@ Send links in the order you were sent the videos, because each link goes to the 
 
 ### Automatic mode
 
-Send `/auto` to your bot and tap **Turn on**. ShortLoom then picks the stories and takes itself, and publishes at your usual times without asking, up to `max_videos_per_day`. You still get every video on Telegram. It's off until you turn it on, and `/auto` turns it off again.
+Send `/auto` to your bot and pick one of two modes. Both are off until you turn them on, and `/auto` turns them off again.
+
+- **🤖 Full autopilot** (`/auto on`): ShortLoom picks the stories and takes itself, and publishes at your usual times without asking, up to `max_videos_per_day`. Nothing needs you.
+- **✅ Auto-approve** (`/auto approve`): you still pick a take for each story, but the finished video goes out at its publish time without your tap.
+
+Either way you still get every video on Telegram, so you can see what went out.
 
 - A video with a ⚠️ warning still waits for your tap, because nobody else would check it. The next videos go ahead without it.
 - It needs `UPLOAD_MODE=api`. In manual mode, the bot can only send you the files.
-- Uploads stay private until their publish time, so you can still delete one in YouTube Studio before then. The same goes for Facebook, where Reels are scheduled. Instagram posts go up at the publish time.
+- Uploads stay private until their publish time, so you can still tap 🗑 Cancel before then. That deletes the upload on YouTube and the scheduled Reel on Facebook, and Instagram never gets it.
 - Platforms such as YouTube don't pay for [mass-produced videos](https://support.google.com/youtube/answer/1311392), and automatic videos carry no opinion you picked yourself. Choosing takes yourself is safer if you want to earn from the channel.
 
 ## When something breaks
@@ -207,7 +216,7 @@ Send `/auto` to your bot and tap **Turn on**. ShortLoom then picks the stories a
 - **YouTube sign-in failed:** run `get_youtube_token.py` again, and check that the consent screen is set to In production.
 - **No stories arrive:** run `python -m autopilot stories --list` to see whether the sources are working.
 - **AUTOPILOT_KEY does not match:** the secret changed. Put the original key back, or delete the `state` branch to start fresh.
-- **Rendered file is gone:** GitHub keeps videos for 14 days, so review them before then.
+- **Rendered file is gone:** GitHub keeps videos for 14 days, so review them before then. 🔁 Try again makes it again.
 - **Taps don't do anything:** run `python -m autopilot check`. If the relay is down, run `python scripts/setup_relay.py` again. If the GitHub token has expired, make a new one first (step 9).
 - **Posting to Meta fails:** the bot tells you after three tries, and your other accounts aren't affected. Run `python -m autopilot check`. If the Meta token stopped working, for example after a password change, redo steps 3 and 4 of "Meta (optional)" in step 4.
 

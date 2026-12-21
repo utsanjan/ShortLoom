@@ -179,7 +179,7 @@ class StorySource(Strict):
 class StorySettings(Strict):
     enabled: bool = False
     max_age_hours: float = Field(48, gt=0)  # for feeds. Wikipedia's stories don't get old
-    keep_days: float = Field(14, gt=0)  # how long a story waits for my choice
+    keep_days: float = Field(5, gt=0)  # how long a story waits for my choice
     stories_per_run: int = Field(3, ge=1, le=5)
     min_interest: int = Field(7, ge=0, le=10)
     publish: Literal["soon", "slots"] = "slots"

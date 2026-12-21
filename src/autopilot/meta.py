@@ -155,6 +155,11 @@ def post_instagram(
     return SocialPost(id=str(media), url=link, posted_at=now_utc(), live_at=now_utc())
 
 
+def delete_post(post_id: str, job_id: str | None) -> None:
+    """Take down a post, such as a Facebook Reel that is scheduled but not live yet."""
+    _graph("DELETE", post_id, job_id)
+
+
 def due(job: VideoJob, platform: Platform, now: datetime) -> bool:
     """Facebook goes up as soon as the video is approved and scheduled, Instagram when it's time."""
     post = job.social.get(platform)

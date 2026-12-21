@@ -16,7 +16,7 @@ from autopilot.llm.base import build_client
 from autopilot.models import JobStatus, StoryStatus
 from autopilot.pipeline import STAGES, Pipeline
 from autopilot.render import MUSIC_TYPES
-from autopilot.review_bot import ReviewBot
+from autopilot.review_bot import ReviewBot, explain, nudge
 from autopilot.state import State
 from autopilot.stories import Scout, card_text, collect
 from autopilot.telegram import Telegram
@@ -182,7 +182,9 @@ def cmd_produce(args: argparse.Namespace) -> int:
         jobs = pipeline.produce(stop, count)
     except AutopilotError as exc:
         if pipeline.bot:
-            pipeline.bot.send_message(f"⚠️ Couldn't start a new video: {redact(str(exc))[:300]}")
+            pipeline.bot.send_message(
+                f"⚠️ Couldn't start a new video.\n\n{explain(redact(str(exc))[:300])}"
+            )
         raise
     for job in jobs:
         title = "" if in_public_ci() else job.topic.title
@@ -199,6 +201,10 @@ def cmd_produce(args: argparse.Namespace) -> int:
         print("Nothing to produce.")
     if config.settings.stories.enabled and stop == "review" and not pipeline.state.bot.paused:
         _scout(pipeline)
+        try:
+            nudge(config, pipeline.state, pipeline.bot, pipeline.queued())
+        except AutopilotError as exc:  # only a reminder
+            print(f"Could not send the reminder: {type(exc).__name__}")
     return 1 if any(job.error for job in jobs) else 0
 
 
@@ -211,7 +217,9 @@ def _scout(pipeline: Pipeline) -> None:
     except AutopilotError as exc:
         print("Could not look for stories.")
         if pipeline.bot:
-            pipeline.bot.send_message(f"⚠️ Couldn't look for stories: {redact(str(exc))[:300]}")
+            pipeline.bot.send_message(
+                f"⚠️ Couldn't look for stories.\n\n{explain(redact(str(exc))[:300])}"
+            )
 
 
 def cmd_stories(args: argparse.Namespace) -> int:

@@ -29,7 +29,7 @@ from autopilot.render import (
     render,
     space_cuts,
 )
-from autopilot.review_bot import record_failure, send_for_review
+from autopilot.review_bot import record_failure, restart_failed, send_for_review, show_progress
 from autopilot.scriptwriter import (
     choose_format_and_style,
     resize_script,
@@ -99,8 +99,8 @@ class Pipeline:
         now = now_utc()
         return sum(
             job.status == JobStatus.APPROVED
-            # With /auto on, a video that waits for me must not stop the next ones.
-            or (job.status == JobStatus.IN_REVIEW and not self.state.bot.auto)
+            # When videos approve themselves, one that waits for me must not stop the next ones.
+            or (job.status == JobStatus.IN_REVIEW and not self.state.bot.skips_review)
             or self.waiting_for_me(job)
             or (
                 job.status == JobStatus.UPLOADED
@@ -193,10 +193,14 @@ class Pipeline:
                 if job.status != self._status_before(stage):
                     continue
                 logger.info("Starting stage: %s", stage)
+                if stop_after == "review":
+                    show_progress(job, stage, self.bot, self.state)
                 if not getattr(self, f"_{stage}")(job):
                     return  # waiting for my recording
                 approved = stage == "review" and job.approved
                 self.state.save_job(job, JobStatus.APPROVED if approved else DONE_AFTER[stage])
+                if stage == "review":
+                    show_progress(job, "done", self.bot, self.state)
         except Exception as exc:
             logger.exception("Job failed")
             record_failure(job, exc, self.state, self.bot)
@@ -227,16 +231,7 @@ class Pipeline:
 
     def retry_failed(self, job: VideoJob) -> None:
         """Put a failed job back at the last step it finished."""
-        if job.approved:
-            status = JobStatus.APPROVED
-        elif job.metadata and job.video_path:
-            status = JobStatus.RENDERED
-        elif job.words:
-            status = JobStatus.VOICED
-        else:
-            status = JobStatus.SCRIPTED if job.script else JobStatus.IDEA
-        job.attempts, job.error = 0, None
-        self.state.save_job(job, status)
+        restart_failed(job, self.state)
 
     def _exists(self, relative: str | None) -> bool:
         return bool(relative) and (self.config.root / relative).exists()
@@ -335,7 +330,7 @@ class Pipeline:
             raise AutopilotError("Telegram is not configured")
         assert job.video_path
         # Nobody else checks these, so a video with a warning still waits for me.
-        auto = self.state.bot.auto and not job.warnings
+        auto = self.state.bot.skips_review and not job.warnings
         video = self.config.root / job.video_path
         send_for_review(job, video, self.config, self.state, self.bot, auto)
         job.approved = auto

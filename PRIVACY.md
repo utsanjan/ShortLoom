@@ -13,10 +13,11 @@ ShortLoom uses YouTube API Services. When you connect your Google account, it as
 - **Upload videos** to your channel. It uploads only videos you have approved.
 - **View your YouTube account.** It uses this to read your channel's name and check that the connection works.
 - **View your YouTube Analytics reports.** It reads the views, average percentage watched, likes and subscribers gained for videos made with ShortLoom.
+- **Manage your YouTube videos.** Google's name for this permission also covers comments and captions, but ShortLoom uses it for one thing only: deleting a scheduled video, before it goes live, when you tap 🗑 Cancel. Sign-ins made before this permission was added don't have it, and then Cancel asks you to delete the video yourself.
 
 It never sees your Google password, and it doesn't read your email, contacts or files.
 
-If you also connect Instagram and Facebook, ShortLoom uses Meta's Graph API with a Page access token. It asks for permission to see your Pages, read their basic details, and publish Reels to your Facebook Page and to the Instagram professional account linked to it. It reads your Page's name and your Instagram username, to check that the connection works. It doesn't read your messages, comments, followers or other posts.
+If you also connect Instagram and Facebook, ShortLoom uses Meta's Graph API with a Page access token. It asks for permission to see your Pages, read their basic details, and publish Reels to your Facebook Page and to the Instagram professional account linked to it. When you cancel a video, it deletes the Facebook Reel scheduled for it. It reads your Page's name and your Instagram username, to check that the connection works. It doesn't read your messages, comments, followers or other posts.
 
 ## How the data is used
 

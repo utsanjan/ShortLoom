@@ -170,7 +170,10 @@ def test_three_failures_stop_the_job(make_pipeline, state, bot):
     assert (job.status, job.attempts) == (JobStatus.VOICED, 1)
     pipeline.run_job(job)
     pipeline.run_job(job)
-    assert job.status == JobStatus.FAILED and job.id in bot.messages[-1]
+    assert job.status == JobStatus.FAILED and "couldn't make" in bot.messages[-1]
+    assert "free AI models" in bot.messages[-1]  # what went wrong, in plain words
+    assert bot.sent[-1]["buttons"] == [[("🔁 Try again", f"retry:{job.id}")]]
+    assert any("try 1 of 3" in text for _, text, _ in bot.edits)  # shown on the progress
     provider.answers["VideoMetadata"] = METADATA
     pipeline.retry_failed(job)
     pipeline.run_job(job)
@@ -240,6 +243,28 @@ def test_automatic_mode_holds_a_video_with_a_warning(make_pipeline, state, bot, 
     assert pipeline.queued() == 1
 
 
+def test_auto_approve_publishes_by_itself(make_pipeline, state, bot):
+    state.bot.auto_approve = True
+    jobs = make_pipeline().produce()
+    assert jobs and all(job.status == JobStatus.APPROVED and job.approved for job in jobs)
+    assert "Going live by itself" in bot.videos[0][1]
+
+
+def test_auto_approve_leaves_the_takes_to_me(make_pipeline, state, config):
+    config.settings.stories.enabled = True
+    item = StoryItem(source="Wikipedia", title="A", url="https://example.com/a")
+    state.stories.append(
+        Story(
+            headline="A story about a worm", items=[item], takes=["One"],
+            status=StoryStatus.WAITING, source_text="text", source_url=item.url,
+            publisher="Wikipedia",
+        )
+    )  # fmt: skip
+    state.bot.auto_approve = True
+    assert make_pipeline().new_job() is None
+    assert state.stories[0].status == StoryStatus.WAITING
+
+
 def test_automatic_mode_chooses_the_oldest_story(make_pipeline, state, config):
     config.settings.stories.enabled = True
     item = StoryItem(source="Wikipedia", title="A", url="https://example.com/a")
@@ -306,3 +331,11 @@ def test_a_failed_music_download_does_not_stop_the_video(
     ]
     job = make_job(JobStatus.VOICED)
     assert make_pipeline()._pick_music(job) is None and job.music_credit == ""
+
+
+def test_one_message_shows_how_far_a_video_is(make_pipeline, bot):
+    make_pipeline().produce(count=1)
+    assert bot.messages[0].startswith("🎬 Making") and "⏳ Writing the script" in bot.messages[0]
+    stages = [text for _, text, _ in bot.edits]
+    assert any("✅ Writing the script\n⏳ Recording the voice" in text for text in stages)
+    assert stages[-1].endswith("Done. It's below 👇")

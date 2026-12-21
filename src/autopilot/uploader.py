@@ -160,9 +160,50 @@ def mark_published(state: State, now: datetime) -> None:
             state.save_job(job, JobStatus.PUBLISHED)
 
 
+def cancel_requested(config: Config, state: State, bot: Telegram) -> int:
+    """Take down the scheduled uploads I cancelled, before they go live."""
+    done = 0
+    for job in state.with_status(JobStatus.UPLOADED):
+        if not job.cancel_requested:
+            continue
+        title = job.metadata.title if job.metadata else job.topic.title
+        problems = []
+        if job.youtube.video_id:
+            try:
+                if upload_mode() != "api":
+                    raise AutopilotError("you uploaded it yourself")
+                youtube.delete_video(job.youtube.video_id)
+            except AutopilotError as exc:
+                link = f"https://studio.youtube.com/video/{job.youtube.video_id}/edit"
+                problems.append(f"Delete it on YouTube yourself ({exc}): {link}")
+        facebook = job.social.get("facebook")
+        if facebook and facebook.id:
+            try:
+                meta.delete_post(facebook.id, job.id)
+            except AutopilotError as exc:
+                problems.append(f"Delete it on Facebook yourself ({exc}): {facebook.url}")
+        job.cancel_requested = False
+        state.save_job(job, JobStatus.REJECTED)  # Instagram only posts what's still uploaded
+        shutil.rmtree(config.output_dir / job.id, ignore_errors=True)
+        done += 1
+        if problems:
+            text = f"⚠️ “{title}” is cancelled here, but it's still scheduled:\n" + "\n".join(
+                f"• {problem}" for problem in problems
+            )
+        else:
+            text = f"🗑 Cancelled. “{title}” won't go live anywhere."
+        try:
+            bot.send_message(text)
+        except AutopilotError as exc:
+            for_job(log, job.id).warning("Could not send the cancel notice: %s", exc)
+    return done
+
+
 def upload_due(config: Config, state: State, bot: Telegram, dry_run: bool = False) -> int:
     """Upload every approved video into the next open slot. Returns how many went out."""
     now = now_utc()
+    if not dry_run:
+        cancel_requested(config, state, bot)  # even when paused
     mark_published(state, now)
     approved = state.with_status(JobStatus.APPROVED)
     if not approved:
@@ -210,7 +251,8 @@ def upload_due(config: Config, state: State, bot: Telegram, dry_run: bool = Fals
             when = local_label(slot, config.channel.schedule)
             try:
                 bot.send_message(
-                    f"🚀 Uploaded, going live {when}\nhttps://youtube.com/shorts/{job.youtube.video_id}"
+                    f"🚀 Uploaded, going live {when}\nhttps://youtube.com/shorts/{job.youtube.video_id}",
+                    [[("🗑 Cancel", f"cancel:{job.id}")]],
                 )
             except AutopilotError as exc:  # the upload itself is already done and saved
                 logger.warning("Could not send the upload notice: %s", exc)

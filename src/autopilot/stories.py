@@ -273,14 +273,33 @@ def card_text(story: Story) -> str:
     return "\n".join(lines)
 
 
+TAKE_LABEL = 60  # phones cut longer button labels off anyway
+# Takes are opinions, so most start like this. On a short button, those words crowd out the point.
+OPENER = re.compile(
+    r"^(?:I (?:really |honestly )?(?:think|believe|feel|reckon|suspect)(?: that)?|"
+    r"In my (?:view|opinion)|To me|Honestly|Personally)[,:]?\s+",
+    re.IGNORECASE,
+)
+
+
+def take_label(number: int, take: str) -> str:
+    text = " ".join(take.split())
+    if (short := OPENER.sub("", text)) != text and short:
+        text = short[0].upper() + short[1:]
+    if len(text) > TAKE_LABEL:
+        text = text[: TAKE_LABEL - 1].rsplit(" ", 1)[0] + "…"
+    return f"{number}. {text}"
+
+
 def card_buttons(story: Story, avoid: list[str]) -> Buttons:
+    """One button per take, labeled with its words, so there's nothing to match up."""
     skip = ("⏭ Skip", f"skipstory:{story.id}")
     if story.status == StoryStatus.WAITING:
         takes = [
-            (f"Take {number}", f"take:{story.id}:{number}")
-            for number in range(1, len(story.takes) + 1)
+            [(take_label(number, take), f"take:{story.id}:{number}")]
+            for number, take in enumerate(story.takes, 1)
         ]
-        return [takes, [skip]]
+        return [*takes, [skip]]
     if article_to_use(story, avoid):
         return [[("📄 Use the article itself", f"usearticle:{story.id}"), skip]]
     return [[skip]]

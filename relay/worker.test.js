@@ -90,10 +90,13 @@ test("updates are collected like getUpdates, and confirmed by the offset", async
 });
 
 test("every button gets a sensible answer", () => {
-  for (const data of ["take:a:1", "skipstory:a", "usearticle:a", "approve:j", "regen:j", "reject:j", "title:j", "auto:on", "auto:off"]) {
+  for (const data of ["take:a:1", "skipstory:a", "usearticle:a", "approve:j", "regen:j", "reject:j", "title:j", "auto:on", "auto:off",
+    "auto:approve", "cancel:j", "retry:j", "menu:next", "menu:pause", "menu:resume", "menu:auto"]) {
     assert.ok(reaction(data).text, data);
   }
   assert.match(reaction("auto:on").text, /on/);
   assert.match(reaction("auto:off").text, /off/);
   assert.equal(reaction("title:j").buttons, undefined); // waits for the title, so keeps its buttons
+  assert.match(reaction("auto:approve").text, /auto-approve/);
+  assert.equal(reaction("cancel:j").buttons, undefined); // the bot decides what it turns into
 });

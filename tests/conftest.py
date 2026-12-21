@@ -105,13 +105,23 @@ class FakeBot:
         self.messages: list[str] = []
         self.videos: list[tuple[Path, str]] = []
         self.updates: list[dict] = []
+        self.sent: list[dict] = []
+        self.video_buttons: list[object] = []
+        self.edits: list[tuple] = []
+        self.buttons: dict[int, object] = {}
 
-    def send_message(self, text, buttons=None):
+    def send_message(self, text, buttons=None, *, keyboard=None, reply_to=None):
         self.messages.append(text)
+        sent = {"text": text, "buttons": buttons, "keyboard": keyboard, "reply_to": reply_to}
+        self.sent.append(sent)
         return 1
+
+    def edit_message(self, message_id, text, buttons=None):
+        self.edits.append((message_id, text, buttons))
 
     def send_video(self, path, caption, buttons=None):
         self.videos.append((path, caption))
+        self.video_buttons.append(buttons)
         return 99
 
     def get_updates(self, offset):
@@ -121,7 +131,10 @@ class FakeBot:
         pass
 
     def set_buttons(self, message_id, buttons):
-        pass
+        self.buttons[message_id] = buttons
+
+    def set_commands(self, commands):
+        self.commands = commands
 
 
 class Studio:

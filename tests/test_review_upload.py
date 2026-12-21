@@ -121,6 +121,18 @@ def test_commands_and_music(review, state, bot):
     assert not saved.paused and saved.produce_requested and len(saved.music) == 1
 
 
+def test_help_explains_every_command(review, bot):
+    from autopilot.review_bot import COMMANDS, HELP
+
+    for name in ("help", "start", "nonsense"):
+        review.apply(Action("command", name))
+        assert bot.messages[-1] == HELP
+    assert bot.commands == COMMANDS
+    for name, _ in COMMANDS:
+        assert f"/{name}" in HELP
+    assert len(HELP) < 4096  # one Telegram message
+
+
 def test_automatic_mode_is_off_until_i_turn_it_on(review, state, bot):
     assert not state.bot.auto
     review.apply(Action("command", "auto"))
@@ -132,6 +144,15 @@ def test_automatic_mode_is_off_until_i_turn_it_on(review, state, bot):
     typed = {"message": {"chat": {"id": 42}, "text": "/auto off"}}
     review.apply(parse_update(typed, "42"))
     assert not State(state.dir).bot.auto
+    typed = {"message": {"chat": {"id": 42}, "text": "/auto approve"}}
+    review.apply(parse_update(typed, "42"))
+    saved = State(state.dir).bot
+    assert saved.auto_approve and not saved.auto and "Auto-approve is ON" in bot.messages[-1]
+    review.apply(Action("command", "status"))
+    assert "✅ Auto-approve" in bot.messages[-1]
+    review.apply(parse_update(press, "42"))  # full autopilot replaces it
+    saved = State(state.dir).bot
+    assert saved.auto and not saved.auto_approve
 
 
 SCHEDULE = Schedule(publish_slots=["12:30", "19:00"], max_videos_per_day=2)
@@ -312,3 +333,192 @@ def test_updates_come_from_the_relay_when_there_is_one(monkeypatch):
 def test_a_tap_on_a_closed_story_is_explained(review, bot):
     review.apply(Action("take", "nosuchstory:1", callback_id="c"))
     assert "already closed" in bot.messages[-1]
+
+
+# Making the bot easy to use
+
+
+def story(**changes):
+    from autopilot.models import Story, StoryItem, StoryStatus
+
+    item = StoryItem(source="Wikipedia", title="A", url="https://example.com/a")
+    values = {
+        "headline": "The bank that ignored the warning", "items": [item], "takes": ["One", "Two"],
+        "status": StoryStatus.WAITING, "source_text": "text", "source_url": item.url,
+        "publisher": "Wikipedia", "message_id": 7,
+    }  # fmt: skip
+    return Story(**{**values, **changes})
+
+
+def test_story_buttons_carry_the_takes():
+    from autopilot.stories import card_buttons, take_label
+
+    long = "The bank saw the warning three weeks early and chose to do nothing about it at all"
+    rows = card_buttons(story(takes=["Short take", long]), [])
+    assert rows[0] == [("1. Short take", f"take:{rows[0][0][1].split(':')[1]}:1")]
+    assert rows[1][0][0].startswith("2. The bank") and rows[1][0][0].endswith("…")
+    assert len(take_label(2, long)) <= 63 and rows[-1][0][0] == "⏭ Skip"
+
+
+def test_keyboard_buttons_are_commands(review, bot):
+    for label, command in (("📊 Status", "status"), ("🎬 Make one", "next"), ("📖 Help", "help")):
+        action = parse_update(say(label), "42")
+        assert (action.kind, action.value) == ("command", command)
+    review.apply(Action("command", "help"))
+    assert bot.sent[-1]["keyboard"][0] == ["📊 Status", "🎬 Make one"]
+
+
+def test_status_reads_like_a_sentence(review, state, bot, make_job):
+    from autopilot.models import StoryStatus
+
+    live = now_utc() + timedelta(days=1)
+    make_job(JobStatus.UPLOADED, youtube=YouTubeInfo(video_id="v", publish_at=live))
+    make_job(JobStatus.IN_REVIEW)
+    make_job(JobStatus.FAILED, error="No model gave a usable answer. quota")
+    state.stories.append(story())
+    review.apply(Action("command", "status"))
+    text = bot.messages[-1]
+    assert text.startswith("▶️ Running · ✋ You approve") and "📅 Going live" in text
+    assert "👀 Approve or reject:" in text and "1 story waits for a take" in text
+    assert "❌ Gave up on" in text and "free AI models" in text
+    assert "IN_REVIEW" not in text and "📭" not in text
+    assert bot.sent[-1]["buttons"][0][0] == ("🎬 Make one now", "menu:next")
+    review.apply(parse_update(press("menu:pause"), "42"))
+    assert state.bot.paused and "Paused" in bot.messages[-1]
+    state.stories[0].status = StoryStatus.SKIPPED
+    for job in list(state.jobs):
+        state.save_job(job, JobStatus.REJECTED)
+    review.apply(Action("command", "status"))
+    assert "📭 Nothing is lined up for" in bot.messages[-1]
+
+
+def test_undo_puts_an_approval_back_in_review(review, state, bot, make_job):
+    job = make_job(JobStatus.IN_REVIEW)
+    review.apply(Action("approve", job.id, callback_id="c"))
+    assert bot.sent[-1]["buttons"] == [[("↩️ Undo", f"cancel:{job.id}")]]
+    tap = press(f"cancel:{job.id}")
+    tap["callback_query"]["message"]["message_id"] = 5
+    review.apply(parse_update(tap, "42"))
+    assert job.status == JobStatus.IN_REVIEW and not job.approved
+    assert "back in review" in bot.messages[-1] and bot.buttons[5] is None
+    assert bot.sent[-1]["buttons"][0][0][1] == f"approve:{job.id}"
+
+
+def test_cancel_takes_a_scheduled_video_down(config, state, bot, review, make_job, monkeypatch):
+    from autopilot import meta
+    from autopilot.models import SocialPost
+
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+    deleted = []
+    monkeypatch.setattr(youtube, "delete_video", lambda video_id: deleted.append(video_id))
+    monkeypatch.setattr(meta, "delete_post", lambda post_id, job_id: deleted.append(post_id))
+    soon = now_utc() + timedelta(hours=3)
+    job = make_job(
+        JobStatus.UPLOADED,
+        youtube=YouTubeInfo(video_id="yt1", publish_at=soon),
+        social={"facebook": SocialPost(id="fb1", url="https://facebook.com/reel/fb1")},
+    )
+    review.apply(Action("cancel", job.id, callback_id="c"))
+    assert job.cancel_requested and job.status == JobStatus.UPLOADED
+    state.bot.paused = True  # cancelling still works
+    uploader.upload_due(config, state, bot)
+    assert deleted == ["yt1", "fb1"] and job.status == JobStatus.REJECTED
+    assert "won't go live anywhere" in bot.messages[-1]
+
+
+def test_a_cancel_youtube_refuses_says_what_to_do(
+    config, state, bot, review, make_job, monkeypatch
+):
+    from autopilot.errors import ProviderError
+
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+
+    def refuse(video_id):
+        raise ProviderError("your YouTube sign-in can't delete videos yet")
+
+    monkeypatch.setattr(youtube, "delete_video", refuse)
+    soon = now_utc() + timedelta(hours=3)
+    job = make_job(JobStatus.UPLOADED, youtube=YouTubeInfo(video_id="yt1", publish_at=soon))
+    review.apply(Action("cancel", job.id, callback_id="c"))
+    uploader.upload_due(config, state, bot)
+    assert job.status == JobStatus.REJECTED
+    assert "studio.youtube.com/video/yt1" in bot.messages[-1]
+
+
+def test_a_live_video_cant_be_cancelled(review, bot, make_job):
+    past = now_utc() - timedelta(hours=1)
+    job = make_job(JobStatus.PUBLISHED, youtube=YouTubeInfo(video_id="yt1", publish_at=past))
+    review.apply(Action("cancel", job.id, callback_id="c"))
+    assert job.status == JobStatus.PUBLISHED and not job.cancel_requested
+    assert "already live" in bot.messages[-1] and "studio.youtube.com" in bot.messages[-1]
+
+
+def test_upload_notice_offers_cancel(config, state, bot, approved, monkeypatch):
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+    monkeypatch.setattr(youtube, "data_api", lambda: None)
+    monkeypatch.setattr(uploader, "upload_video", lambda api, video, body, job_id: "yt9")
+    job = approved()
+    uploader.upload_due(config, state, bot)
+    assert bot.sent[-1]["buttons"] == [[("🗑 Cancel", f"cancel:{job.id}")]]
+
+
+def test_try_again_restarts_a_failed_video(review, state, bot, make_job):
+    job = make_job(JobStatus.FAILED, error="timed out", attempts=3)
+    review.apply(Action("retry", job.id, callback_id="c"))
+    assert job.status == JobStatus.SCRIPTED and job.attempts == 0 and job.error is None
+    assert state.bot.produce_requested and "Trying" in bot.messages[-1]
+    review.apply(Action("retry", job.id, callback_id="c"))
+    assert "isn't failed anymore" in bot.messages[-1]
+
+
+def test_try_again_remakes_a_video_whose_file_is_gone(review, make_job):
+    job = make_job(JobStatus.FAILED, approved=True, error="The rendered video file is missing")
+    review.apply(Action("retry", job.id, callback_id="c"))
+    assert not job.approved and job.status != JobStatus.APPROVED
+
+
+@pytest.mark.parametrize(
+    ("error", "words"),
+    [
+        ("YouTube sign-in failed (invalid_grant)", "get_youtube_token.py"),
+        ("No model gave a usable answer. x", "free AI models"),
+        ("The video file is gone: artifact v-1 has expired", "14 days"),
+        ("Meta video_reels: OAuthException", "get_meta_token.py"),
+        ("Read timed out", "didn't answer in time"),
+        ("Something nobody expected", "Try again"),
+    ],
+)
+def test_errors_come_with_what_to_do(error, words):
+    from autopilot.review_bot import explain
+
+    assert words in explain(error) and error in explain(error)
+
+
+def test_stories_points_at_each_open_card(review, state, bot):
+    state.stories.append(story(created_at=now_utc() - timedelta(days=3)))
+    review.apply(Action("command", "stories"))
+    assert bot.sent[-1]["reply_to"] == 7 and "dropped in 2 days" in bot.messages[-1]
+    state.stories.clear()
+    review.apply(Action("command", "stories"))
+    assert "No story is waiting" in bot.messages[-1]
+
+
+def test_a_reminder_when_nothing_is_lined_up(config, state, bot, make_job):
+    from autopilot.review_bot import nudge
+
+    state.stories.append(story())
+    assert nudge(config, state, bot, queued=1) is False  # something is lined up
+    assert nudge(config, state, bot, queued=0) is True
+    assert "Nothing is lined up" in bot.messages[-1] and bot.sent[-1]["reply_to"] == 7
+    assert nudge(config, state, bot, queued=0) is False  # once a day
+    state.bot.nudged_at = now_utc() - timedelta(days=1)
+    state.bot.auto = True
+    assert nudge(config, state, bot, queued=0) is False  # autopilot picks by itself
+
+
+def test_take_buttons_skip_the_opener():
+    from autopilot.stories import take_label
+
+    assert take_label(1, "I think that the bank knew") == "1. The bank knew"
+    assert take_label(2, "In my view, nobody checked") == "2. Nobody checked"
+    assert take_label(3, "Banks never learn") == "3. Banks never learn"

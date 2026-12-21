@@ -10,7 +10,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 
 from autopilot.config import load_environment, require_env
 from autopilot.errors import ConfigError
-from autopilot.youtube import SCOPES
+from autopilot.youtube import SIGN_IN_SCOPES
 
 
 def main() -> int:
@@ -29,7 +29,7 @@ def main() -> int:
             "redirect_uris": ["http://localhost"],
         }
     }
-    flow = InstalledAppFlow.from_client_config(client, SCOPES)
+    flow = InstalledAppFlow.from_client_config(client, SIGN_IN_SCOPES)
     # "consent" makes Google return a refresh token even if this app was approved before.
     credentials = flow.run_local_server(port=0, access_type="offline", prompt="consent")
     if not credentials.refresh_token:
