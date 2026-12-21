@@ -7,6 +7,9 @@
 
 const TELEGRAM = "https://api.telegram.org";
 const MAX_BATCH = 100;
+// Telegram shows "typing…" for about 5 seconds per call, and a Worker may keep working for
+// about 30 seconds after it answers. So a typed message gets "typing…" for most of the wait.
+export const typing = { times: 6, gapMs: 4500 };
 
 export default {
   async fetch(request, env, ctx) {
@@ -92,6 +95,13 @@ export function reaction(data) {
   }
 }
 
+async function keepTyping(env, chatId) {
+  for (let i = 0; i < typing.times; i++) {
+    await bot(env, "sendChatAction", { chat_id: chatId, action: "typing" });
+    if (i < typing.times - 1) await new Promise((resolve) => setTimeout(resolve, typing.gapMs));
+  }
+}
+
 async function startReview(env) {
   if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return;
   const response = await fetch(
@@ -137,6 +147,8 @@ async function receive(request, env, ctx) {
     }
   }
   ctx.waitUntil(startReview(env));
+  // A tap gets its answer at once. A typed message gets "typing…", until the reply comes.
+  if (update.message) ctx.waitUntil(keepTyping(env, update.message.chat.id));
   return new Response("ok");
 }
 

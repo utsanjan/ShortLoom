@@ -1,7 +1,9 @@
 // Run with `node --test` in this folder. Telegram, GitHub and D1 are replaced by fakes.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import worker, { reaction } from "./worker.js";
+import worker, { reaction, typing } from "./worker.js";
+
+typing.gapMs = 0; // no waiting between "typing…" signals in tests
 
 class FakeDB {
   rows = new Map();
@@ -87,6 +89,21 @@ test("updates are collected like getUpdates, and confirmed by the offset", async
   assert.deepEqual(body.result.map((u) => u.update_id), [1, 2, 3]);
   body = await (await send("/getUpdates", { offset: 3 }, auth)).json();
   assert.deepEqual(body.result.map((u) => u.update_id), [3]);
+});
+
+test("a typed message shows typing while the review starts", async () => {
+  const { calls, send } = setup();
+  await send("/telegram", { update_id: 9, message: { chat: { id: 42 }, text: "/help" } }, hook);
+  const methods = calls.map((call) => call.url.split("/").pop());
+  assert.equal(methods.filter((m) => m === "sendChatAction").length, typing.times);
+  assert.ok(methods.includes("dispatches"));
+  assert.equal(calls.find((call) => call.url.endsWith("sendChatAction")).body.action, "typing");
+});
+
+test("a tap gets no typing, only its answer", async () => {
+  const { calls, send } = setup();
+  await send("/telegram", tap(5, "approve:j"), hook);
+  assert.ok(!calls.some((call) => call.url.endsWith("sendChatAction")));
 });
 
 test("every button gets a sensible answer", () => {

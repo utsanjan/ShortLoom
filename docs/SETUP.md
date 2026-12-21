@@ -148,7 +148,7 @@ Telegram throws away button taps that nobody collects within a few minutes, and 
    ```
 4. Add `TELEGRAM_RELAY_URL` and `TELEGRAM_RELAY_KEY` to your GitHub secrets.
 
-Your bot then answers each tap at once, and its full reply follows within a minute or two. To go back to plain Telegram, run `python scripts/setup_relay.py --remove`. When the GitHub token expires, make a new one and run the setup again.
+Your bot then answers each tap at once, shows "typing…" when you send a message, and its full reply follows within a minute or two. To go back to plain Telegram, run `python scripts/setup_relay.py --remove`. When the GitHub token expires, make a new one and run the setup again.
 
 ## 10. When something breaks
 
