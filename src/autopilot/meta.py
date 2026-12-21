@@ -32,6 +32,8 @@ GIVE_UP_AFTER = timedelta(days=2)
 MAX_ATTEMPTS = 3
 POLL_SECONDS = 10
 POLL_LIMIT = 60  # about ten minutes for Instagram to process a video
+UPLOAD_TRIES = 2  # a refused upload is sent once more, into the same container
+AFTER_REFUSAL = 18  # about three minutes to see whether a refused upload finished anyway
 
 Platform = Literal["facebook", "instagram"]
 PLATFORMS: tuple[Platform, ...] = ("facebook", "instagram")
@@ -122,6 +124,17 @@ def post_facebook(video: Path, text: str, publish_at: datetime, job_id: str | No
     )
 
 
+def _processed(container: str, job_id: str | None, sleep: Any, polls: int) -> dict:
+    """Wait until Instagram is done with an upload, for at most `polls` checks."""
+    status: dict = {}
+    for _ in range(polls):
+        status = _graph("GET", container, job_id, params={"fields": "status_code,status"})
+        if status.get("status_code") in ("FINISHED", "ERROR", "EXPIRED"):
+            break
+        sleep(POLL_SECONDS)
+    return status
+
+
 def post_instagram(
     video: Path, text: str, job_id: str | None, sleep: Any = time.sleep, feed: bool = False
 ) -> SocialPost:
@@ -138,17 +151,26 @@ def post_instagram(
             "share_to_feed": feed,
         },
     )["id"]
-    _upload(f"{RUPLOAD}/ig-api-upload/{VERSION}/{container}", video, job_id)
-    for _ in range(POLL_LIMIT):
-        status = _graph("GET", container, job_id, params={"fields": "status_code,status"})
-        code = status.get("status_code")
-        if code == "FINISHED":
+    url = f"{RUPLOAD}/ig-api-upload/{VERSION}/{container}"
+    refused: ProviderError | None = None
+    status: dict = {}
+    for _ in range(UPLOAD_TRIES):
+        try:
+            _upload(url, video, job_id)
+            refused = None
+        except ProviderError as exc:
+            # The upload host gives up when processing a long video takes it more than about half
+            # a minute, though the video often finishes anyway. So its status decides.
+            for_job(log, job_id).warning("Instagram's upload host: %s", exc)
+            refused = exc
+        status = _processed(container, job_id, sleep, AFTER_REFUSAL if refused else POLL_LIMIT)
+        if status.get("status_code") == "FINISHED" or not refused:
             break
-        if code in ("ERROR", "EXPIRED"):
-            raise ProviderError(f"Instagram couldn't process the video: {status.get('status')}")
-        sleep(POLL_SECONDS)
-    else:
-        raise ProviderError("Instagram took too long to process the video")
+    code = status.get("status_code")
+    if code in ("ERROR", "EXPIRED"):
+        raise ProviderError(f"Instagram couldn't process the video: {status.get('status')}")
+    if code != "FINISHED":
+        raise refused or ProviderError("Instagram took too long to process the video")
     media = _graph("POST", f"{account}/media_publish", job_id, json={"creation_id": container})[
         "id"
     ]

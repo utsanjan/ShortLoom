@@ -13,6 +13,7 @@ class FakeMeta:
     def __init__(self, status="FINISHED"):
         self.calls = []
         self.status = status
+        self.refusals = 0  # uploads the upload host turns down, as it does with long videos
 
     def __call__(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
@@ -21,6 +22,12 @@ class FakeMeta:
             body = {"video_id": "fbvid"}
         elif path.endswith("/media"):
             body = {"id": "container"}
+        elif "rupload" in url and self.refusals:
+            self.refusals -= 1
+            raise ProviderError(
+                'Meta video upload failed: HTTP 400: {"debug_info":{"retriable":false,'
+                '"type":"ProcessingFailedError","message":"Request processing failed"}}'
+            )
         elif "rupload" in url:
             body = {"success": True}
         elif path == "container":
@@ -101,6 +108,42 @@ def test_instagram_publishes_when_the_time_has_come(fake, config, state, bot, sc
     assert fake.calls[1][1] == "https://rupload.facebook.com/ig-api-upload/v27.0/container"
     assert waits == [meta.POLL_SECONDS]
     assert post.id == "igmedia" and post.url == "https://www.instagram.com/reel/abc/"
+
+
+def uploads(fake):
+    return sum("rupload" in call[1] for call in fake.calls)
+
+
+def test_a_refused_upload_that_finishes_anyway_is_published(fake, scheduled):
+    job, video = scheduled(-0.1)
+    fake.refusals = 1  # what happened to a 37 second reel: refused, but processed all the same
+    post = meta.post_instagram(video, meta.caption(job), job.id, sleep=lambda s: None)
+    assert uploads(fake) == 1
+    assert post.id == "igmedia"
+
+
+def test_a_refused_upload_that_never_finishes_is_sent_again(fake, scheduled):
+    job, video = scheduled(-0.1)
+    fake.refusals, fake.status = 1, "IN_PROGRESS"
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if uploads(fake) == 2:
+            fake.status = "FINISHED"
+
+    post = meta.post_instagram(video, meta.caption(job), job.id, sleep=sleep)
+    assert uploads(fake) == 2 and post.id == "igmedia"
+    assert len(waits) == meta.AFTER_REFUSAL + 1  # three minutes, then one wait for the second
+
+
+def test_two_refused_uploads_give_up_with_the_reason(fake, scheduled):
+    job, video = scheduled(-0.1)
+    fake.refusals, fake.status = 2, "IN_PROGRESS"
+    with pytest.raises(ProviderError, match="ProcessingFailedError"):
+        meta.post_instagram(video, meta.caption(job), job.id, sleep=lambda s: None)
+    assert uploads(fake) == 2
+    assert not any(call[1].endswith("media_publish") for call in fake.calls)
 
 
 def test_a_failing_platform_gives_up_after_three_tries(fake, config, state, bot, scheduled):
