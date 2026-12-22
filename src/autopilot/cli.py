@@ -21,8 +21,9 @@ from autopilot.state import State
 from autopilot.stories import Scout, card_text, collect
 from autopilot.telegram import Telegram
 from autopilot.uploader import locate_video, upload_due
-from autopilot.utils.ffmpeg import find_ffmpeg
+from autopilot.utils.ffmpeg import find_ffmpeg, run_ffmpeg
 from autopilot.utils.logging import in_public_ci, redact, setup_logging
+from autopilot.voice.chatterbox_tts import ChatterboxVoice
 from autopilot.voice.kokoro_tts import KokoroVoice
 
 
@@ -41,8 +42,15 @@ def _pipeline(config: cfg.Config, state: State, dry_run: bool) -> Pipeline:
         config,
         state,
         build_client(config.settings.llm),
-        KokoroVoice(
-            config.channel.persona.kokoro_voice, config.cache_dir, config.settings.audio.voice_speed
+        ChatterboxVoice(
+            KokoroVoice(
+                config.channel.persona.kokoro_voice,
+                config.cache_dir,
+                config.settings.audio.voice_speed,
+            ),
+            config.cache_dir,
+            config.settings.whisper,
+            config.root / cfg.VOICE_CLIP,
         ),
         _telegram(dry_run),
     )
@@ -106,6 +114,18 @@ def cmd_check(args: argparse.Namespace) -> int:
             raise ConfigError(f"missing from assets/fonts: {', '.join(sorted(missing))}")
         return "found"
 
+    def check_voice() -> str:
+        from importlib.util import find_spec
+
+        installed = bool(find_spec("torch") and find_spec("chatterbox"))
+        if (cfg.ROOT / cfg.VOICE_CLIP).exists():
+            if not installed:
+                raise ConfigError("your own voice needs the voice with feeling: see docs/SETUP.md")
+            return f"your own, copied from {cfg.VOICE_CLIP}"
+        if installed:
+            return "with feeling (Chatterbox Turbo), with Kokoro as the backup"
+        return "plain (Kokoro). For the voice with feeling, see step 1 of docs/SETUP.md"
+
     def check_stories() -> str:
         if settings is None:
             raise ConfigError("settings.yaml has to be valid first")
@@ -141,6 +161,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         ("settings.yaml", check_settings),
         ("FFmpeg", find_ffmpeg),
         ("Fonts", check_fonts),
+        ("Voice", check_voice),
         ("Stories", check_stories),
         ("Music", check_music),
         ("Writing models", check_llms),
@@ -163,6 +184,34 @@ def cmd_check(args: argparse.Namespace) -> int:
         "\nEverything is ready." if not failed else f"\n{failed} of {len(checks)} need attention."
     )
     return 1 if failed else 0
+
+
+CLIP_SECONDS = 15  # the AI copies a voice from its first 10 seconds or so
+
+
+def cmd_voice_clip(args: argparse.Namespace) -> int:
+    import soundfile
+
+    cfg.load_environment(cfg.ROOT)
+    clip = cfg.ROOT / cfg.VOICE_CLIP
+    if args.off:
+        clip.unlink(missing_ok=True)
+        sealing.sealed_clip(cfg.ROOT).unlink(missing_ok=True)
+        print(f"The narrator reads the videos again. Commit the deletion of {cfg.VOICE_CLIP}.enc.")
+        return 0
+    if not args.recording:
+        raise ConfigError("Give the recording: python -m autopilot voice-clip <file>")
+    clip.parent.mkdir(parents=True, exist_ok=True)
+    trimmed = ["-t", str(CLIP_SECONDS), "-ac", "1", "-ar", "24000"]
+    run_ffmpeg(["-i", str(Path(args.recording).expanduser()), *trimmed, str(clip)])
+    seconds = soundfile.info(str(clip)).duration
+    if seconds < 6:
+        clip.unlink()
+        raise ConfigError(f"The recording is {seconds:.0f} s long. Record 10 to 15 seconds.")
+    sealed = sealing.seal_voice(cfg.ROOT).relative_to(cfg.ROOT)
+    print(f"The videos speak in your voice now, from {seconds:.0f} s of recording.")
+    print(f"Commit {sealed}, which only your AUTOPILOT_KEY opens, so GitHub uses it too.")
+    return 0
 
 
 def cmd_produce(args: argparse.Namespace) -> int:
@@ -339,6 +388,9 @@ def build_parser() -> argparse.ArgumentParser:
     add("analytics", cmd_analytics, "pull stats and send the weekly summary")
     add("run-job", cmd_run_job, "resume one job, or retry a failed one").add_argument("id")
     add("render-only", cmd_render_only, "render one job again").add_argument("id")
+    clip = add("voice-clip", cmd_voice_clip, "make the videos speak in your voice")
+    clip.add_argument("recording", nargs="?", help="10 to 15 seconds of you telling a story")
+    clip.add_argument("--off", action="store_true", help="let the narrator read again")
     return parser
 
 

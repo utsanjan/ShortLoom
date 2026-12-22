@@ -163,6 +163,74 @@ def test_voice_length_gives_up_after_two_rewrites(make_pipeline, monkeypatch):
     assert "after two rewrites" in job.error
 
 
+class SlurringVoice(FakeVoice):
+    """The voice with feeling, garbling the script, with Kokoro standing by."""
+
+    def __init__(self, failed=""):
+        super().__init__()
+        self.backup, self.failed = FakeVoice(), failed
+
+    def synthesize(self, segments, dest, job_id=None):
+        track = super().synthesize(segments, dest, job_id)
+        dest.write_bytes(b"slurred")
+        return track
+
+
+@pytest.mark.parametrize("failed", ["", "not enough memory"])
+def test_kokoro_reads_a_script_the_ai_voice_garbled(
+    make_pipeline, config, bot, monkeypatch, failed
+):
+    clear = module.transcribe
+
+    def hear(path, *args):
+        words = clear(path, *args)
+        return words[: len(words) // 2] if path.read_bytes() == b"slurred" else words
+
+    monkeypatch.setattr(module, "transcribe", hear)
+    job = make_pipeline(SlurringVoice(failed)).produce(count=1)[0]
+    # Once the voice with feeling has failed, Kokoro read the script already.
+    voice = (config.root / job.voice_path).read_bytes()
+    assert job.status == JobStatus.IN_REVIEW and voice == (b"slurred" if failed else b"wav")
+    reason = "failed: not enough memory" if failed else "read only 67% of the script"
+    assert reason in job.voice_note
+    assert any(f"🗣 Plain voice in this one. {job.voice_note}." in text for text in bot.messages)
+
+
+class OwnVoice(FakeVoice):
+    """A copy of my own voice. It reads a garbled script again, with no other voice to step in."""
+
+    owner, backup, failed = True, None, ""
+
+    def __init__(self, *readings):
+        super().__init__()
+        self.readings = list(readings)  # how each reading comes out
+
+    def synthesize(self, segments, dest, job_id=None):
+        track = super().synthesize(segments, dest, job_id)
+        dest.write_bytes(self.readings.pop(0))
+        return track
+
+
+@pytest.mark.parametrize("second", [b"wav", b"slurred"])
+def test_my_voice_reads_a_garbled_script_again(make_pipeline, config, monkeypatch, second):
+    clear = module.transcribe
+
+    def hear(path, *args):
+        words = clear(path, *args)
+        return words[: len(words) // 2] if path.read_bytes() == b"slurred" else words
+
+    monkeypatch.setattr(module, "transcribe", hear)
+    voice = OwnVoice(b"slurred", second)
+    job = make_pipeline(voice).produce(count=1)[0]
+    assert voice.readings == [] and (config.root / job.voice_path).read_bytes() == second
+    assert job.status == JobStatus.IN_REVIEW and not job.voice_note
+    if second == b"wav":
+        assert not job.voice_warning and not job.warnings
+    else:  # then it waits for me, even with /auto on
+        assert "Your voice read only 67% of the script right" in job.voice_warning
+        assert job.warnings == [job.voice_warning]
+
+
 def test_three_failures_stop_the_job(make_pipeline, state, bot):
     provider = FakeProvider(VideoMetadata=ProviderError("service down"))
     pipeline = make_pipeline(client=LLMClient([provider]))
@@ -214,6 +282,8 @@ def test_cli_knows_every_command():
         assert parser.parse_args([command, "--dry-run"]).dry_run
     assert parser.parse_args(["run-job", "ab"]).id == "ab"
     assert parser.parse_args(["render-only", "ab"]).id == "ab"
+    assert parser.parse_args(["voice-clip", "me.m4a"]).recording == "me.m4a"
+    assert parser.parse_args(["voice-clip", "--off"]).off
 
 
 def test_automatic_mode_approves_by_itself(make_pipeline, state, bot):

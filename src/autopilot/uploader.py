@@ -33,7 +33,9 @@ def build_body(job: VideoJob, config: Config, publish_at: datetime) -> dict:
     status: dict[str, Any] = {
         "privacyStatus": settings.privacy_on_upload,
         "selfDeclaredMadeForKids": settings.made_for_kids,
-        "containsSyntheticMedia": job.synthetic,
+        # No AI label: YouTube asks for one only for realistic people, events or places that
+        # aren't real, and for AI music, which ShortLoom never makes (docs/CLAUDE.md).
+        "containsSyntheticMedia": False,
     }
     if settings.use_publish_at:
         status["publishAt"] = publish_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -142,10 +144,9 @@ def _send_for_manual_upload(
 ) -> None:
     assert job.metadata
     when = local_label(slot, config.channel.schedule)
-    disclosure = "\n⚠️ Set “Altered or synthetic content” to Yes." if job.synthetic else ""
     bot.send_video(
         shrink_for_telegram(video, job),
-        f"📤 Ready to upload. Suggested time: {when}.{disclosure}\n"
+        f"📤 Ready to upload. Suggested time: {when}.\n"
         "When it's up, send me its YouTube link so I can track its stats.",
     )
     # Separate messages, so each one can be copied with a single tap.

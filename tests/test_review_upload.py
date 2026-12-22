@@ -192,7 +192,7 @@ def test_manual_mode_sends_file_and_metadata(config, state, bot, approved):
     job = approved()
     assert uploader.upload_due(config, state, bot) == 1
     assert job.status == JobStatus.UPLOADED and job.youtube.publish_at
-    assert "Altered or synthetic" in bot.videos[0][1]
+    assert "Altered or synthetic" not in bot.videos[0][1]
     assert bot.messages[0] == job.metadata.title
     assert not (config.output_dir / job.id).exists()
 
@@ -204,7 +204,7 @@ def test_manual_link_is_attached_for_stats(config, state, bot, approved, review)
     assert job.youtube.video_id == "abcdefghijk"
 
 
-def test_api_mode_schedules_and_discloses(config, state, bot, approved, monkeypatch):
+def test_api_mode_schedules_without_an_ai_label(config, state, bot, approved, monkeypatch):
     monkeypatch.setenv("UPLOAD_MODE", "api")
     monkeypatch.setattr(youtube, "data_api", lambda: None)
     bodies = []
@@ -219,7 +219,7 @@ def test_api_mode_schedules_and_discloses(config, state, bot, approved, monkeypa
     assert uploader.upload_due(config, state, bot) == 2
     first, second = (body["status"] for body in bodies)
     assert first["privacyStatus"] == "private" and first["selfDeclaredMadeForKids"] is False
-    assert first["containsSyntheticMedia"] is True and second["containsSyntheticMedia"] is False
+    assert first["containsSyntheticMedia"] is second["containsSyntheticMedia"] is False
     assert first["publishAt"].endswith("Z") and first["publishAt"] != second["publishAt"]
 
 

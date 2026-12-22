@@ -98,6 +98,12 @@ HINTS = [
         "The voice didn't come out right. Tap 🔁 Try again to record it again.",
     ),
     (
+        r"Your voice couldn't be made",
+        "Your voice couldn't be made this time, so the video waits for the next run. If it keeps "
+        'failing, look at the "Install the voice with feeling" step of Produce videos on '
+        "GitHub, or run python -m autopilot voice-clip --off to use the narrator for now.",
+    ),
+    (
         r"No free publish slot",
         "Every publish time in the next 90 days is taken. Add times to publish_slots in "
         "channel.yaml.",
@@ -340,6 +346,8 @@ def send_for_review(
     if story := state.story(job.topic.story_id):
         notes.append(f"Check it against {story.publisher}: {story.source_url}")
     notes += [f"⚠️ {warning}" for warning in job.warnings]
+    if job.voice_note:
+        notes.append(f"🗣 Plain voice in this one. {job.voice_note.rstrip('.')}.")
     if state.bot.skips_review and not auto:
         notes.append("🤖 Videos go out by themselves now, but this one waits for you: see ⚠️.")
     bot.send_message("\n\n".join(notes))

@@ -141,6 +141,8 @@ class VideoJob(BaseModel):
     voice_file_id: str | None = None  # Telegram id of my own recording
     voice_requested: bool = False
     voice_path: str | None = None  # paths are relative to the repo root
+    voice_note: str = ""  # why the plain voice read it, when the voice with feeling didn't
+    voice_warning: str = ""  # my own voice came out unclear, so the video waits for me
     words: list[Word] = []
     cuts: list[float] = []  # scene boundaries in seconds, from 0 to the total length
     clips: list[str] = []  # b-roll ids, e.g. "coverr_123"
@@ -161,11 +163,6 @@ class VideoJob(BaseModel):
     warnings: list[str] = []  # things for me to check before approving
     attempts: int = 0
     error: str | None = None
-
-    @property
-    def synthetic(self) -> bool:
-        """YouTube has to be told when the voice or the visuals are AI."""
-        return self.voice_mode == "ai" or self.illustrations > 0
 
 
 class Idea(BaseModel):

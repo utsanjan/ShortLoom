@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 
 from autopilot.config import WhisperSettings
@@ -16,17 +17,18 @@ log = logging.getLogger(__name__)
 MIN_WORD = 0.04
 
 
+@lru_cache(maxsize=1)
+def _whisper(name: str, compute_type: str, root: str):
+    """Loaded once a run: the AI voice asks it about every line."""
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(name, device="cpu", compute_type=compute_type, download_root=root)
+
+
 def transcribe(
     audio: Path, settings: WhisperSettings, cache_dir: Path, job_id: str | None = None
 ) -> list[Word]:
-    from faster_whisper import WhisperModel
-
-    model = WhisperModel(
-        settings.model,
-        device="cpu",
-        compute_type=settings.compute_type,
-        download_root=str(cache_dir / "models" / "whisper"),
-    )
+    model = _whisper(settings.model, settings.compute_type, str(cache_dir / "models" / "whisper"))
     segments, _ = model.transcribe(str(audio), word_timestamps=True, beam_size=5)
     words = [
         Word(word=w.word.strip(), start=round(float(w.start), 3), end=round(float(w.end), 3))
@@ -44,6 +46,13 @@ def _normalize(word: str) -> str:
 def match_ratio(script_words: list[str], heard: list[Word]) -> float:
     a, b = [_normalize(w) for w in script_words], [_normalize(w.word) for w in heard]
     return SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def heard_words(said: list[str], heard: list[str]) -> set[int]:
+    """Which of the words said were heard, in order, by their place in `said`."""
+    a, b = [_normalize(w) for w in said], [_normalize(w) for w in heard]
+    blocks = SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
+    return {block.a + i for block in blocks for i in range(block.size)}
 
 
 def _spread(words: list[str], start: float, end: float) -> list[Word]:

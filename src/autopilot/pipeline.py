@@ -65,6 +65,7 @@ MAX_PER_RUN = 2
 MAX_RESIZES = 2
 STAMP_AFTER = 0.45  # seconds into a scene, once its picture is there
 OFF_SCRIPT = 0.6  # below this match, my recording doesn't follow the script
+AI_DRIFT = 0.8  # below this match, the AI voice with feeling garbled the script
 
 
 class Pipeline:
@@ -261,10 +262,33 @@ class Pipeline:
             track = self._ai_voice(job)
         script_words = job.script.full_text.split()
         heard = transcribe(track.path, self.config.settings.whisper, self.config.cache_dir, job.id)
+        ratio = match_ratio(script_words, heard)
+        if job.voice_mode != "own":
+            failed = getattr(self.voice, "failed", "")
+            job.voice_note = f"The voice with feeling failed: {failed}" if failed else ""
+            job.voice_warning = ""
+            mine, backup = getattr(self.voice, "owner", False), getattr(self.voice, "backup", None)
+            # It can slur or skip words. Then the plain voice reads the script instead, or, in
+            # place of your own voice, it reads it again with new takes.
+            if not failed and ratio < AI_DRIFT and (mine or backup is not None):
+                logger = for_job(log, job.id)
+                logger.warning("The voice matches only %.0f%% of the script", ratio * 100)
+                if mine:
+                    track = self.voice.synthesize(job.script.segments, track.path, job.id)
+                else:
+                    job.voice_note = f"The voice with feeling read only {ratio:.0%} of the script"
+                    track = backup.synthesize(job.script.segments, track.path, job.id)
+                heard = transcribe(
+                    track.path, self.config.settings.whisper, self.config.cache_dir, job.id
+                )
+                ratio = match_ratio(script_words, heard)
+                if mine and ratio < AI_DRIFT:
+                    job.voice_warning = (
+                        f"Your voice read only {ratio:.0%} of the script right. Listen to it first."
+                    )
         if not heard:
             raise AutopilotError("No speech was recognized in the voice track")
         aligned = align(script_words, heard, track.duration)
-        ratio = match_ratio(script_words, heard)
         if ratio < OFF_SCRIPT:
             for_job(log, job.id).warning("Voice matches only %.0f%% of the script", ratio * 100)
         # If I went off script, caption what I said instead of what was written.
@@ -321,8 +345,8 @@ class Pipeline:
         self.render_video(job)
         story = self._story(job)
         job.metadata = write_metadata(job, self.config, self.llm, story)
-        if story and job.script:
-            job.warnings = story_warnings(job.script, story)
+        warnings = story_warnings(job.script, story) if story and job.script else []
+        job.warnings = [*warnings, job.voice_warning] if job.voice_warning else warnings
         return True
 
     def _review(self, job: VideoJob) -> bool:

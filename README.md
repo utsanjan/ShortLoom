@@ -92,7 +92,7 @@ Follow the [setup guide](docs/SETUP.md). In short:
 
 - **Topic:** point it at any subject with true stories behind it, such as famous hoaxes, shipwrecks, or art thefts.
 - **Look:** one accent color on black and white. Pick your own color, and add your logo as a watermark.
-- **Voice:** an AI narrator at the pace you like, or your own voice from Telegram voice notes.
+- **Voice:** your own voice, copied from a 15-second recording, so every video sounds like you without you recording it. Or an AI narrator that tells each story with feeling, or your own voice notes from Telegram.
 - **Music:** eight tracks are included and credited for you. Send your own to the bot.
 - **Schedule:** choose your publish times and how many videos a day.
 
@@ -112,7 +112,7 @@ ShortLoom retells facts, never copies wording, and names its source in every vid
 
 ShortLoom is under the [MIT License](LICENSE).
 
-These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, and the Kokoro-82M voice model is under Apache 2.0. Your channel settings, scripts, and unpublished videos are encrypted, even though the code is public. The [privacy policy](PRIVACY.md) explains what ShortLoom can access on the accounts you connect, and where that data goes.
+These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, the Kokoro-82M voice model is under Apache 2.0, and the Chatterbox Turbo voice model is under the MIT License. Chatterbox marks everything it says with an inaudible watermark, so the voice can be recognized as AI. Your channel settings, scripts, voice recording, and unpublished videos are encrypted, even though the code is public. The [privacy policy](PRIVACY.md) explains what ShortLoom can access on the accounts you connect, and where that data goes.
 
 Music: tracks by [Kevin MacLeod](https://incompetech.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), credited in each video's description.
 

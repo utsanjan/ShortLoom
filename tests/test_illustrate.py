@@ -149,12 +149,11 @@ def test_drawings_stand_in_for_clips_that_are_not_found(studio, make_job):
     queries = [scene.broll_query for scene in scenes]
     studio.found = {queries[1]: broll.Clip("coverr_1", "u", 1080, 1920, 9)}
     studio.simpler = ["simpler"]
-    assert not job.synthetic
     kinds = studio.shoot(job)
     assert kinds == ["drawing", "clip", "drawing", "lines", "drawing", "drawing"]
     assert studio.searched == [queries[1], queries[4], "simpler"]
     assert sorted(studio.drawn) == sorted([scenes[0].visual, queries[2], queries[4], queries[5]])
-    assert job.clips == ["coverr_1"] and job.illustrations == 4 and job.synthetic
+    assert job.clips == ["coverr_1"] and job.illustrations == 4
 
 
 def test_footage_stands_in_when_the_drawing_allowance_is_used_up(studio, make_job):

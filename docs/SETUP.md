@@ -31,6 +31,24 @@ cp .env.example .env
 
 The voice and speech models (about 260 MB) download themselves on the first run.
 
+For the voice with feeling, which tells each story instead of reading every line with the same melody, also install:
+
+```bash
+pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-voice.txt
+pip install --no-deps chatterbox-tts==0.1.7
+```
+
+Its model is about 3 GB, and it takes a few minutes a video. GitHub installs it by itself. Without it, the plain voice speaks.
+
+To have the videos speak in your own voice, record 10 to 15 seconds of yourself telling a story the way you would in a video, in a quiet room, with no music. Then run:
+
+```bash
+python -m autopilot voice-clip recording.m4a
+```
+
+Commit `assets/voice/clip.wav.enc`: it's your recording, encrypted with your `AUTOPILOT_KEY` (step 8), so GitHub can use it and nobody else can. The recording itself never leaves your computer. Every video is brought to the pace set by `voice_speed`, so scripts keep their length. If your voice can't be made in a run, the video waits for the next run instead of being read by another voice. To go back to the narrator, run `python -m autopilot voice-clip --off` and commit the deletion.
+
 The command-line tool is called `autopilot`, so every command below starts with `python -m autopilot`.
 
 ## 2. Describe your channel
@@ -43,7 +61,7 @@ Open `config/channel.yaml` and replace every `<...>` placeholder. Git ignores th
 
 The stories come from Wikipedia categories, closed US court cases and a news feed, all listed under `stories` in `config/settings.yaml`. Change them to cover another subject, such as shipwrecks or art thefts, and adjust the niche and formats in `config/channel.yaml` to match. You can also add more news feeds there. With `enabled: false`, the channel makes up its own topics.
 
-To change the color, set `accent_color` in `config/channel.yaml`. Everything else on screen stays black and white. For calmer videos, turn off `sound_effects` or lower `voice_speed` in `config/settings.yaml`.
+To change the color, set `accent_color` in `config/channel.yaml`. Everything else on screen stays black and white. For calmer videos, turn off `sound_effects` in `config/settings.yaml`.
 
 ## 3. Get the keys
 
@@ -116,7 +134,7 @@ python -m autopilot upload-due          # sends out what you approved
 
 ## 8. Put it on a schedule
 
-The repo can be public. Your channel settings, scripts, ideas, story choices and unpublished videos are encrypted, and the workflow logs leave out titles and scripts.
+The repo can be public. Your channel settings, scripts, ideas, story choices, voice recording and unpublished videos are encrypted, and the workflow logs leave out titles and scripts.
 
 1. Run `python -m autopilot new-key` and save the result somewhere safe, such as a password manager. Without it, the saved state can't be opened.
 2. Push the repo to GitHub.
@@ -129,7 +147,7 @@ The repo can be public. Your channel settings, scripts, ideas, story choices and
 5. Run **Actions → Produce videos → Run workflow**, and pick a take on Telegram. With the relay (step 9), each tap starts the next run by itself. Without it, run **Review and upload** after each tap: once to start the video, and again after you approve it.
 6. When that works, add the variable `AUTOPILOT_ENABLED` with the value `true`. Scheduled runs stay off until you do. They make new videos twice a day, and post to accounts that can't schedule at their publish time.
 
-A private repo also works, but it only gets 2,000 free minutes a month. Change the schedule in `review.yml` to every two or three hours.
+A private repo also works, but it only gets 2,000 free minutes a month, and making videos with the voice with feeling takes about half an hour a run. Change the schedule in `review.yml` to every two or three hours.
 
 If you used the pipeline on your computer first, its `state/` folder isn't shared with GitHub. Don't run both at once, because they would compete for the same Telegram messages.
 
@@ -160,6 +178,9 @@ Your bot then answers each tap at once, shows "typing…" when you send a messag
 - **AUTOPILOT_KEY does not match:** the secret changed. Put the original key back, or delete the `state` branch to start fresh.
 - **Rendered file is gone:** GitHub keeps videos for 14 days, so review them before then. 🔁 Try again makes it again.
 - **Taps don't do anything:** run `python -m autopilot check`. If the relay is down, run `python scripts/setup_relay.py` again. If the GitHub token has expired, make a new one first (step 9).
+- **The review message says "Plain voice in this one":** the voice with feeling couldn't speak, or it garbled the script, so the plain voice read it. The message says which. If it failed, rerun **Produce videos**. If it keeps failing, check the "Install the voice with feeling" step in its log.
+- **The bot says "Your voice couldn't be made":** in your own voice, nothing else reads for you, so the video waits for the next run. If it keeps failing, check the "Install the voice with feeling" step in the log of **Produce videos**. `python -m autopilot voice-clip --off` lets the narrator read again.
+- **A video waits with "Your voice read only part of the script right":** your voice slurred some words twice in a row. Listen to it before you approve, or redo it.
 - **Posting to Meta fails:** the bot tells you after three tries, and your other accounts aren't affected. Run `python -m autopilot check`. If the Meta token stopped working, for example after a password change, redo steps 3 and 4 of "Meta (optional)" in step 4.
 
 ## 11. Where the stories come from, and the rules it follows
@@ -180,8 +201,8 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 | How long a story waits for your take | `keep_days` in `config/settings.yaml` (5 days) |
 | Publish news right away | `publish: "soon"` under `stories` in `config/settings.yaml` |
 | Accent color | `accent_color` in `config/channel.yaml` |
-| Calmer videos | `sound_effects` and `voice_speed` in `config/settings.yaml` |
-| Your own voice | `voice_mode: own` in `config/channel.yaml`. The bot sends you each script to record as a voice note |
+| Calmer videos | `sound_effects` in `config/settings.yaml`. `voice_speed` sets the pace of the plain voice and of your own voice: the narrator with feeling keeps its own, about the same as 1.2 |
+| Your own voice | Copied by the AI: `python -m autopilot voice-clip <recording>` (step 1). Recorded for each video: `voice_mode: own` in `config/channel.yaml`, and the bot sends you each script to record as a voice note |
 | Instagram or Facebook off | `share.instagram` or `share.facebook` in `config/settings.yaml` |
 | AI models | the `llm` list in `config/settings.yaml`, tried in order |
 

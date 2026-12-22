@@ -19,7 +19,7 @@ jobs:
     # Scheduled runs stay off until the repository variable AUTOPILOT_ENABLED is "true".
     if: vars.AUTOPILOT_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90 # the voice with feeling takes a few minutes a video
     steps:
       - uses: actions/checkout@v7
       - run: scripts/ci_state.sh ensure
@@ -29,13 +29,23 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-voice.txt
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - run: pip install -q -r requirements.txt && pip install -q --no-deps -e .
+      # The AI voice with feeling. If this fails, Kokoro speaks and Telegram says why.
+      - name: Install the voice with feeling
+        continue-on-error: true
+        run: |
+          pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -r requirements-voice.txt
+          pip install -q --no-deps chatterbox-tts==0.1.7
+      # A new key when the models change: a cache found under its exact key is never saved again.
       - uses: actions/cache@v6
         with:
           path: cache/models
-          key: models-kokoro-v1.0-int8-${{ hashFiles('config/settings.yaml') }}
+          key: models-kokoro-v1.0-int8-chatterbox-turbo-749d1c1-${{ hashFiles('config/settings.yaml') }}
           restore-keys: models-kokoro-v1.0-int8-
       - uses: actions/cache@v6
         with:

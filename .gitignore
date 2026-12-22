@@ -18,6 +18,9 @@ assets/music/*
 # your channel logo (CI gets it from the WATERMARK_PNG secret)
 assets/brand/*
 !assets/brand/.gitkeep
+# your voice: only its encrypted copy is committed
+assets/voice/*
+!assets/voice/clip.wav.enc
 
 # the Telegram relay: your own copy of its settings, and Cloudflare's tools
 relay/wrangler.local.toml

@@ -560,6 +560,19 @@ def test_the_watermark_comes_from_a_secret(sealed, monkeypatch):
         sealing.unseal(sealed)
 
 
+def test_my_voice_is_kept_encrypted(sealed):
+    clip = sealed / "assets" / "voice" / "clip.wav"
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(b"my voice")
+    assert b"voice" not in sealing.seal_voice(sealed).read_bytes()
+    clip.unlink()
+    sealing.unseal(sealed)
+    assert clip.read_bytes() == b"my voice"
+    clip.write_bytes(b"newer")  # a clip that's already there is kept
+    sealing.unseal(sealed)
+    assert clip.read_bytes() == b"newer"
+
+
 def test_real_state_is_never_replaced_by_mistake(sealed, monkeypatch):
     sealing.unseal(sealed)
     (sealed / "state" / "jobs.json").write_text("[]")

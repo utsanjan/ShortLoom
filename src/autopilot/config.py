@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from autopilot.errors import ConfigError
 
 ROOT = Path(os.environ.get("AUTOPILOT_ROOT") or Path(__file__).resolve().parents[2])
+# A recording of your own voice, for the AI voice to copy. Git keeps only its encrypted copy.
+VOICE_CLIP = Path("assets") / "voice" / "clip.wav"
 PLACEHOLDER = re.compile(r"^\s*<.*>\s*$")
 HEX_COLOR = r"^#[0-9A-Fa-f]{6}$"
 
