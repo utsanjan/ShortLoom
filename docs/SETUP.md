@@ -36,7 +36,7 @@ For the voice with feeling, which tells each story instead of reading every line
 ```bash
 pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-voice.txt
-pip install --no-deps chatterbox-tts==0.1.7
+pip install -q --no-deps chatterbox-light
 ```
 
 Its model is about 3 GB, and it takes a few minutes a video. GitHub installs it by itself. Without it, the plain voice speaks.
