@@ -189,6 +189,22 @@ def cmd_check(args: argparse.Namespace) -> int:
 CLIP_SECONDS = 15  # the AI copies a voice from its first 10 seconds or so
 
 
+def cmd_cover_logo(args: argparse.Namespace) -> int:
+    from PIL import Image
+
+    cfg.load_environment(cfg.ROOT)
+    logo = cfg.ROOT / cfg.COVER_LOGO
+    image = Image.open(Path(args.image).expanduser())
+    if image.mode != "RGBA" or image.getextrema()[3][0] == 255:
+        raise ConfigError("The logo needs a transparent background: give a PNG with one.")
+    logo.parent.mkdir(parents=True, exist_ok=True)
+    image.save(logo)
+    sealed = sealing.seal(cfg.ROOT, cfg.COVER_LOGO).relative_to(cfg.ROOT)
+    print("Reel covers show this logo now, in the corner the news posts use.")
+    print(f"Commit {sealed}, which only your AUTOPILOT_KEY opens, so GitHub uses it too.")
+    return 0
+
+
 def cmd_voice_clip(args: argparse.Namespace) -> int:
     import soundfile
 
@@ -389,6 +405,9 @@ def build_parser() -> argparse.ArgumentParser:
     add("analytics", cmd_analytics, "pull stats and send the weekly summary")
     add("run-job", cmd_run_job, "resume one job, or retry a failed one").add_argument("id")
     add("render-only", cmd_render_only, "render one job again").add_argument("id")
+    add("cover-logo", cmd_cover_logo, "put your logo on the Reel covers").add_argument(
+        "image", help="a PNG of the logo with the name, on a transparent background"
+    )
     clip = add("voice-clip", cmd_voice_clip, "make the videos speak in your voice")
     clip.add_argument("recording", nargs="?", help="10 to 15 seconds of you telling a story")
     clip.add_argument("--off", action="store_true", help="let the narrator read again")

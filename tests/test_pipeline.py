@@ -70,6 +70,7 @@ def test_produce_fills_the_queue_two_at_a_time(make_pipeline, state, bot):
     assert len(jobs) == 3 and len(bot.videos) == 3
     assert len({job.topic.title for job in jobs}) == 3
     assert len({job.format_id for job in jobs}) == 3
+    assert all(set(job.shots) == {"clip"} for job in jobs)  # the cover looks for pictures
     assert all(
         job.telegram_message_id == 99 and job.cuts[-1] == pytest.approx(40.15, abs=0.02)
         for job in jobs

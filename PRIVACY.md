@@ -17,7 +17,7 @@ ShortLoom uses YouTube API Services. When you connect your Google account, it as
 
 It never sees your Google password, and it doesn't read your email, contacts or files.
 
-If you also connect Instagram and Facebook, ShortLoom uses Meta's Graph API with a Page access token. It asks for permission to see your Pages, read their basic details, publish Reels and stories to your Facebook Page and to the Instagram professional account linked to it, post a comment under each of its Reels, and read the views, reach, saves, shares and average watch time of its Instagram Reels. When you cancel a video, it deletes the Facebook Reel scheduled for it. It reads your Page's name and your Instagram username, to check that the connection works. It doesn't read your messages, other people's comments, your followers or your other posts.
+If you also connect Instagram and Facebook, ShortLoom uses Meta's Graph API with a Page access token. It asks for permission to see your Pages, read their basic details, publish Reels and stories to your Facebook Page and to the Instagram professional account linked to it, post a comment under each of its Reels, upload each Reel's cover to your Page as a hidden photo, which it deletes once Instagram has copied it, and read the views, reach, saves, shares and average watch time of its Instagram Reels. When you cancel a video, it deletes the Facebook Reel scheduled for it. It reads your Page's name and your Instagram username, to check that the connection works. It doesn't read your messages, other people's comments, your followers or your other posts.
 
 ## How the data is used
 

@@ -17,6 +17,7 @@ from autopilot.errors import ConfigError
 ROOT = Path(os.environ.get("AUTOPILOT_ROOT") or Path(__file__).resolve().parents[2])
 # A recording of your own voice, for the AI voice to copy. Git keeps only its encrypted copy.
 VOICE_CLIP = Path("assets") / "voice" / "clip.wav"
+COVER_LOGO = Path("assets") / "cover" / "logo.png"  # the logo with the name, for Reel covers
 PLACEHOLDER = re.compile(r"^\s*<.*>\s*$")
 HEX_COLOR = r"^#[0-9A-Fa-f]{6}$"
 
@@ -194,8 +195,9 @@ class ShareSettings(Strict):
 
     instagram: bool = True
     facebook: bool = True
-    # Off: Instagram Reels go to the Reels tab only, not the profile grid or followers' feeds.
-    instagram_feed: bool = False
+    # On: Instagram Reels also go on the profile grid and in followers' feeds, with a cover drawn
+    # for the grid (`cover.py`). Off: the Reels tab only.
+    instagram_feed: bool = True
     stories: bool = True  # a teaser in the story once the Reel is live, pointing to the Reel
     comments: bool = True  # a question under each video, on every platform, once it's live
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from autopilot.config import VOICE_CLIP, env, require_env
+from autopilot.config import COVER_LOGO, VOICE_CLIP, env, require_env
 from autopilot.errors import ConfigError
 
 log = logging.getLogger(__name__)
@@ -46,20 +46,29 @@ def _read_bundle(path: Path) -> dict[str, str]:
     return json.loads(gzip.decompress(decrypt(path.read_bytes())))
 
 
+def sealed(root: Path, file: Path) -> Path:
+    """Where the encrypted copy of a private file is kept, next to it."""
+    return (root / file).with_name(f"{file.name}.enc")
+
+
 def sealed_clip(root: Path) -> Path:
-    """Where the encrypted copy of your voice is kept, next to the clip."""
-    return (root / VOICE_CLIP).with_name(f"{VOICE_CLIP.name}.enc")
+    return sealed(root, VOICE_CLIP)
 
 
-def seal_voice(root: Path) -> Path:
-    """Encrypt your voice clip, so it can be committed to the public repo."""
-    path = sealed_clip(root)
-    path.write_bytes(_box().encrypt((root / VOICE_CLIP).read_bytes()))
+def seal(root: Path, file: Path) -> Path:
+    """Encrypt a private file, so it can be committed to the public repo."""
+    path = sealed(root, file)
+    path.write_bytes(_box().encrypt((root / file).read_bytes()))
     return path
 
 
+def seal_voice(root: Path) -> Path:
+    return seal(root, VOICE_CLIP)
+
+
 def unseal(root: Path) -> None:
-    """Restore state/ from the encrypted bundle, channel.yaml from its secret, and your voice."""
+    """Restore state/ from the encrypted bundle, channel.yaml from its secret, your voice and
+    the cover logo."""
     _box()  # fail on a missing key before anything runs
     state, bundle = root / "state", root / "sealed" / BUNDLE
     state.mkdir(exist_ok=True)
@@ -78,9 +87,10 @@ def unseal(root: Path) -> None:
             (brand / "watermark.png").write_bytes(base64.b64decode(logo, validate=True))
         except binascii.Error as exc:
             raise ConfigError("WATERMARK_PNG is not valid base64. See docs/SETUP.md") from exc
-    clip = root / VOICE_CLIP
-    if sealed_clip(root).exists() and not clip.exists():
-        clip.write_bytes(decrypt(sealed_clip(root).read_bytes()))
+    for file in (VOICE_CLIP, COVER_LOGO):  # your voice, and the logo with the channel's name
+        plain, locked = root / file, sealed(root, file)
+        if locked.exists() and not plain.exists():
+            plain.write_bytes(decrypt(locked.read_bytes()))
 
 
 def seal_state(root: Path) -> bool:

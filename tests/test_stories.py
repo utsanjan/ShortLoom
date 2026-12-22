@@ -3,6 +3,7 @@ import copy
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -571,6 +572,16 @@ def test_my_voice_is_kept_encrypted(sealed):
     clip.write_bytes(b"newer")  # a clip that's already there is kept
     sealing.unseal(sealed)
     assert clip.read_bytes() == b"newer"
+
+
+def test_the_cover_logo_is_kept_encrypted(sealed):
+    logo = sealed / "assets" / "cover" / "logo.png"
+    logo.parent.mkdir(parents=True)
+    logo.write_bytes(b"my logo")
+    assert b"logo" not in sealing.seal(sealed, Path("assets") / "cover" / "logo.png").read_bytes()
+    logo.unlink()
+    sealing.unseal(sealed)
+    assert logo.read_bytes() == b"my logo"
 
 
 def test_real_state_is_never_replaced_by_mistake(sealed, monkeypatch):

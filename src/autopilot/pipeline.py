@@ -384,6 +384,7 @@ class Pipeline:
             for start, end in zip(job.cuts, job.cuts[1:], strict=False)
         ]
         shots = gather_shots(job, lengths, style, font, config, self.state, self.llm, snaps)
+        job.shots = [shot.kind for shot in shots]
         stamps = []
         for index, scene in enumerate(scenes):
             start, end = job.cuts[index] + STAMP_AFTER, job.cuts[index + 1]

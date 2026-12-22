@@ -21,6 +21,9 @@ assets/brand/*
 # your voice: only its encrypted copy is committed
 assets/voice/*
 !assets/voice/clip.wav.enc
+# the cover logo names the channel: only its encrypted copy is committed
+assets/cover/*
+!assets/cover/logo.png.enc
 
 # the Telegram relay: your own copy of its settings, and Cloudflare's tools
 relay/wrangler.local.toml

@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from autopilot.config import Config, env
+from autopilot.cover import make_cover
 from autopilot.errors import AutopilotError, ProviderError
 from autopilot.models import JobStatus, SocialPost, VideoJob, now_utc
+from autopilot.render import THUMBNAIL_AT
 from autopilot.teaser import make_teaser
 from autopilot.utils.logging import for_job
 from autopilot.utils.retry import request
@@ -176,10 +178,16 @@ def _processed(container: str, job_id: str | None, sleep: Any, polls: int) -> di
 
 
 def post_instagram(
-    video: Path, text: str, job_id: str | None, sleep: Any = time.sleep, feed: bool = False
+    video: Path,
+    text: str,
+    job_id: str | None,
+    sleep: Any = time.sleep,
+    feed: bool = True,
+    cover: dict | None = None,
 ) -> SocialPost:
-    """With `feed` off, the Reel goes to the Reels tab only, not the grid or followers' feeds."""
-    fields = {"media_type": "REELS", "caption": text, "share_to_feed": feed}
+    """With `feed` off, the Reel goes to the Reels tab only, not the grid or followers' feeds.
+    `cover` is {"cover_url": ...} or {"thumb_offset": milliseconds}."""
+    fields = {"media_type": "REELS", "caption": text, "share_to_feed": feed, **(cover or {})}
     media = _publish_instagram(video, fields, job_id, sleep)
     link = _graph("GET", media, job_id, params={"fields": "permalink"}).get("permalink", "")
     return SocialPost(id=str(media), url=link, posted_at=now_utc(), live_at=now_utc())
@@ -202,6 +210,50 @@ def post_facebook_story(video: Path, job_id: str | None) -> SocialPost:
     return SocialPost(
         id=str(answer.get("post_id") or video_id), posted_at=now_utc(), live_at=now_utc()
     )
+
+
+def host_cover(cover: Path, job_id: str | None) -> tuple[str, str]:
+    """Instagram takes a cover only from a public link. An unpublished Page photo gets one on
+    Meta's own servers, and never shows on the Page. Returns the photo's id and its link."""
+    page = env("META_PAGE_ID")
+    with cover.open("rb") as handle:
+        photo = _graph(
+            "POST",
+            f"{page}/photos",
+            job_id,
+            data={"published": "false"},
+            files={"source": (cover.name, handle, "image/jpeg")},
+        )["id"]
+    images = _graph("GET", str(photo), job_id, params={"fields": "images"}).get("images") or []
+    if not images:
+        raise ProviderError("Meta gave the cover no link")
+    return str(photo), max(images, key=lambda image: image.get("width", 0))["source"]
+
+
+def _cover(job: VideoJob, video: Path, config: Config) -> tuple[dict, str | None]:
+    """The designed cover, or else the moment the hook is on screen."""
+    try:
+        photo, url = host_cover(make_cover(job, video, config), job.id)
+        return {"cover_url": url}, photo
+    except (AutopilotError, OSError) as exc:
+        for_job(log, job.id).warning("No designed cover (%s); using the hook", exc)
+        return {"thumb_offset": round((job.thumbnail_frame_s or THUMBNAIL_AT) * 1000)}, None
+
+
+def _facebook_cover(video_id: str, job: VideoJob, video: Path, config: Config) -> None:
+    """Meta doesn't promise that Reels accept a thumbnail, so this only tries."""
+    try:
+        cover = make_cover(job, video, config)
+        with cover.open("rb") as handle:
+            _graph(
+                "POST",
+                f"{video_id}/thumbnails",
+                job.id,
+                data={"is_preferred": "true"},
+                files={"source": (cover.name, handle, "image/jpeg")},
+            )
+    except (AutopilotError, OSError) as exc:
+        for_job(log, job.id).warning("Facebook kept its own thumbnail: %s", exc)
 
 
 def post_comment(object_id: str, text: str, job_id: str | None) -> str:
@@ -255,6 +307,14 @@ def _publish_instagram(video: Path, fields: dict, job_id: str | None, sleep: Any
 def delete_post(post_id: str, job_id: str | None) -> None:
     """Take down a post, such as a Facebook Reel that is scheduled but not live yet."""
     _graph("DELETE", post_id, job_id)
+
+
+def _forget(photo: str, job_id: str | None) -> None:
+    """Delete the unpublished photo that hosted a cover. Instagram has its own copy by then."""
+    try:
+        delete_post(photo, job_id)
+    except AutopilotError as exc:
+        for_job(log, job_id).warning("Couldn't delete the cover photo: %s", exc)
 
 
 def due(job: VideoJob, platform: Platform, now: datetime) -> bool:
@@ -374,13 +434,20 @@ def share_due(
                 video = locate(job, config)
                 text = caption(job)
                 assert job.youtube.publish_at
-                job.social[platform] = (
-                    post_facebook(video, text, job.youtube.publish_at, job.id)
-                    if platform == "facebook"
-                    else post_instagram(
-                        video, text, job.id, feed=config.settings.share.instagram_feed
-                    )
-                )
+                if platform == "facebook":
+                    reel = post_facebook(video, text, job.youtube.publish_at, job.id)
+                    job.social[platform] = reel
+                    _facebook_cover(reel.id or "", job, video, config)
+                else:
+                    cover, photo = _cover(job, video, config)
+                    try:
+                        job.social[platform] = post_instagram(
+                            video, text, job.id, feed=config.settings.share.instagram_feed,
+                            cover=cover,
+                        )  # fmt: skip
+                    finally:
+                        if photo:
+                            _forget(photo, job.id)
             except AutopilotError as exc:
                 post.attempts += 1
                 post.error = str(exc)[:300]

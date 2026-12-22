@@ -97,6 +97,8 @@ You don't need YouTube's API audit. Until 2 November 2026, videos uploaded by un
 
 Each approved video can also go out as a Reel on your Facebook Page and on the Instagram account linked to it, at the same time as on YouTube. Facebook schedules it ahead; Instagram can't, so its Reel is posted at that time by the next review run. It's free, and needs an Instagram professional account (Business or Creator) linked to a Facebook Page. Meta can't post to a personal Facebook profile.
 
+Instagram Reels also go on your profile grid and in your followers' feeds, with a cover made for the grid. It's laid out like a 1080 by 1440 news post: a picture from the video that fades into dark grey, a "TRUE STORY" tag, the hook as the headline and your logo in the bottom-left corner. Everything on it stays inside the part of the cover the grid shows, and the picture starts at the top, so the full cover in the Reels tab has no empty band. To put your logo on it, run `python -m autopilot cover-logo logo.png` with a PNG on a transparent background, and commit `assets/cover/logo.png.enc`: like your voice, only an encrypted copy goes into the repo, which `AUTOPILOT_KEY` opens. Without it, the cover uses your watermark. Meta takes a cover only from a link, so ShortLoom uploads it to your Page as a hidden photo, which never appears on the Page, and deletes it once Instagram has its copy. If the cover can't be made, the Reel uses the moment its hook is on screen. Facebook is offered the same cover, which it may not use for Reels. Set `share.instagram_feed` to `false` to keep Reels in the Reels tab only.
+
 Once a Reel is live, ShortLoom also:
 
 - **Puts a teaser in the story.** The first few scenes, cut before the answer, then a card: "Full story on my profile". A story posted through Meta's API can't link to the Reel, and a full copy would use up the views the Reel needs. Meta's docs say only Business accounts can post Instagram stories through the API, so with a Creator account only Facebook gets the teaser. The bot tells you once if Instagram refuses.
@@ -214,6 +216,7 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 | Your own voice | Copied by the AI: `python -m autopilot voice-clip <recording>` (step 1). Recorded for each video: `voice_mode: own` in `config/channel.yaml`, and the bot sends you each script to record as a voice note |
 | Instagram or Facebook off | `share.instagram` or `share.facebook` in `config/settings.yaml` |
 | Story teasers or comment questions off | `share.stories` or `share.comments` in `config/settings.yaml` |
+| Instagram Reels in the Reels tab only, not on the grid | `share.instagram_feed: false` in `config/settings.yaml` |
 | AI models | the `llm` list in `config/settings.yaml`, tried in order |
 
 After changing `config/channel.yaml`, paste the whole file into the `CHANNEL_YAML` secret again, because GitHub reads its copy from there.

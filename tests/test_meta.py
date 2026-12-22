@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 
 from autopilot import meta
-from autopilot.errors import ProviderError
+from autopilot.errors import AutopilotError, ProviderError
 from autopilot.models import JobStatus, SocialPost, YouTubeInfo, now_utc
 
 
@@ -32,6 +32,11 @@ class FakeMeta:
             body = {"success": True, "post_id": "page_story"}
         elif path.endswith("/comments"):
             body = {"id": f"comment-{path.split('/')[0]}"}
+        elif path.endswith("/photos"):
+            body = {"id": "photo1"}
+        elif path == "photo1" and method == "GET":
+            body = {"images": [{"source": "https://cdn/small.jpg", "width": 320},
+                               {"source": "https://cdn/cover.jpg", "width": 1080}]}  # fmt: skip
         elif path.endswith("/insights"):
             body = {"data": [
                 {"name": "views", "values": [{"value": 1200}]},
@@ -84,6 +89,18 @@ def teaser(monkeypatch, tmp_path):
     return made
 
 
+@pytest.fixture(autouse=True)
+def cover(monkeypatch, tmp_path):
+    """The cover is drawn by cover.py, which test_cover.py tests."""
+
+    def make(job, video, config):
+        image = tmp_path / f"{job.id}-cover.jpg"
+        image.write_bytes(b"cover bytes")
+        return image
+
+    monkeypatch.setattr(meta, "make_cover", make)
+
+
 @pytest.fixture
 def scheduled(make_job, config, tmp_path):
     def make(hours):
@@ -109,7 +126,8 @@ def test_platforms_need_keys_and_can_be_switched_off(config, monkeypatch):
 def test_facebook_is_scheduled_for_the_youtube_time(fake, config, state, bot, scheduled):
     job, video = scheduled(5)
     assert meta.share_due(config, state, bot, lambda j, c: video) == 1
-    start, upload, finish = fake.calls
+    start, upload, finish, thumbnail = fake.calls
+    assert thumbnail[1].endswith("fbvid/thumbnails")  # the designed cover, if Meta takes it
     assert start[2]["json"] == {"upload_phase": "start"}
     assert upload[1] == "https://rupload.facebook.com/video-upload/v27.0/fbvid"
     assert upload[2]["headers"]["file_size"] == str(len(b"video bytes"))
@@ -137,7 +155,7 @@ def test_instagram_publishes_when_the_time_has_come(fake, config, state, bot, sc
     post = meta.post_instagram(video, meta.caption(job), job.id, sleep=sleep)
     create = fake.calls[0][2]["json"]
     assert create["media_type"] == "REELS" and create["upload_type"] == "resumable"
-    assert create["share_to_feed"] is False  # the Reels tab only, unless asked otherwise
+    assert create["share_to_feed"] is True  # the grid and followers' feeds, unless switched off
     assert fake.calls[1][1] == "https://rupload.facebook.com/ig-api-upload/v27.0/container"
     assert waits == [meta.POLL_SECONDS]
     assert post.id == "igmedia" and post.url == "https://www.instagram.com/reel/abc/"
@@ -215,13 +233,13 @@ def test_captions_fit_instagram(make_job):
     assert len(meta.caption(job)) == meta.MAX_CAPTION
 
 
-def test_instagram_feed_can_be_switched_back_on(fake, config, state, bot, scheduled):
+def test_instagram_feed_can_be_switched_off(fake, config, state, bot, scheduled):
     job, video = scheduled(-0.1)
     job.social["facebook"] = SocialPost(id="done")
-    config.settings.share.instagram_feed = True
-    assert meta.share_due(config, state, bot, lambda j, c: video) == 1
+    config.settings.share.instagram_feed = False
+    assert meta.share_due(config, state, bot, lambda j, c: video) >= 1
     create = next(call[2]["json"] for call in fake.calls if call[1].endswith("/media"))
-    assert create["share_to_feed"] is True
+    assert create["share_to_feed"] is False
 
 
 def live(job, *platforms, minutes=1):
@@ -326,3 +344,42 @@ def test_instagram_insights_read_both_answer_shapes(fake):
     found = meta.instagram_insights("igmedia")
     assert found == {"views": 1200, "reach": 900, "ig_reels_avg_watch_time": 15000}
     assert fake.calls[0][2]["params"]["metric"] == ",".join(meta.IG_METRICS)
+
+
+def test_the_reel_gets_the_designed_cover_through_a_hidden_photo(
+    fake, config, state, bot, scheduled
+):
+    job, video = scheduled(-0.1)
+    job.social["facebook"] = SocialPost(id="done")
+    config.settings.share.stories = config.settings.share.comments = False
+    assert meta.share_due(config, state, bot, lambda j, c: video) == 1
+    upload = next(c for c in fake.calls if c[1].endswith("page/photos"))
+    assert upload[2]["data"] == {"published": "false"}  # never shows on the Page
+    create = next(c[2]["json"] for c in fake.calls if c[1].endswith("/media"))
+    assert create["cover_url"] == "https://cdn/cover.jpg" and "thumb_offset" not in create
+    publish = next(i for i, c in enumerate(fake.calls) if c[1].endswith("media_publish"))
+    delete = next(i for i, c in enumerate(fake.calls) if c[0] == "DELETE")
+    assert fake.calls[delete][1].endswith("/photo1") and delete > publish  # tidied up after
+
+
+def test_without_a_cover_the_hook_frame_is_used(fake, config, state, bot, scheduled, monkeypatch):
+    job, video = scheduled(-0.1)
+    job.social["facebook"] = SocialPost(id="done")
+    config.settings.share.stories = config.settings.share.comments = False
+
+    def broken(job, video, config):
+        raise AutopilotError("no frame")
+
+    monkeypatch.setattr(meta, "make_cover", broken)
+    meta.share_due(config, state, bot, lambda j, c: video)
+    create = next(c[2]["json"] for c in fake.calls if c[1].endswith("/media"))
+    assert create["thumb_offset"] == 800 and "cover_url" not in create
+    assert state.job(job.id).social["instagram"].id == "igmedia"
+
+
+def test_facebook_reels_try_the_cover_as_thumbnail(fake, config, state, bot, scheduled):
+    job, video = scheduled(5)
+    fake.refuse = {"/thumbnails": "Meta thumbnails failed: HTTP 400: not for reels"}
+    assert meta.share_due(config, state, bot, lambda j, c: video) == 1  # posted anyway
+    assert any(c[1].endswith("fbvid/thumbnails") for c in fake.calls)
+    assert state.job(job.id).social["facebook"].id == "fbvid"
