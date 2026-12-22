@@ -603,3 +603,46 @@ def test_a_failing_youtube_comment_is_told_once(make_job, config, state, bot, mo
             uploader.comment_due(config, state, bot)
         assert state.job(job.id).youtube.comment_attempts == uploader.COMMENT_TRIES
     assert sum("Couldn't comment on YouTube" in m for m in bot.messages) == 1
+
+
+def test_youtube_gets_the_cover_once_the_video_is_processed(
+    make_job, config, state, bot, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+    covers, set_on = tmp_path / "cover.jpg", []
+    covers.write_bytes(b"cover")
+    monkeypatch.setattr(uploader, "make_cover", lambda job, video, config: covers)
+    monkeypatch.setattr(youtube, "set_thumbnail", lambda video_id, image: set_on.append(video_id))
+    locate = lambda job, config: tmp_path / "v.mp4"  # noqa: E731
+    now = now_utc()
+    fresh = YouTubeInfo(video_id="fresh", uploaded_at=now, publish_at=now + timedelta(days=1))
+    ready = YouTubeInfo(
+        video_id="ready", uploaded_at=now - timedelta(hours=1), publish_at=now + timedelta(days=1)
+    )  # already scheduled
+    live = YouTubeInfo(video_id="live", publish_at=now - timedelta(days=1))  # already public
+    old = YouTubeInfo(video_id="old", publish_at=now - timedelta(days=30))
+    make_job(JobStatus.UPLOADED, youtube=fresh)
+    job = make_job(JobStatus.UPLOADED, youtube=ready)
+    make_job(JobStatus.PUBLISHED, youtube=live)
+    make_job(JobStatus.PUBLISHED, youtube=old)
+    assert uploader.cover_due(config, state, bot, locate) == 2
+    assert sorted(set_on) == ["live", "ready"]  # not before processing, nor on old videos
+    assert state.job(job.id).youtube.cover_set
+    assert uploader.cover_due(config, state, bot, locate) == 0  # once
+
+
+def test_an_unverified_channel_is_told_once(make_job, config, state, bot, monkeypatch, tmp_path):
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+    monkeypatch.setattr(uploader, "make_cover", lambda job, video, config: tmp_path / "c.jpg")
+
+    def refuse(video_id, image):
+        raise ProviderError("YouTube allows custom thumbnails only on verified channels")
+
+    monkeypatch.setattr(youtube, "set_thumbnail", refuse)
+    for _ in range(2):
+        info = YouTubeInfo(video_id="v", publish_at=now_utc() - timedelta(hours=1))
+        job = make_job(JobStatus.PUBLISHED, youtube=info)
+        for _ in range(uploader.COVER_TRIES + 1):
+            uploader.cover_due(config, state, bot, lambda job, config: tmp_path / "v.mp4")
+        assert state.job(job.id).youtube.cover_attempts == uploader.COVER_TRIES
+    assert sum("verified channels" in m for m in bot.messages) == 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from autopilot.config import require_env
@@ -88,6 +89,24 @@ def post_comment(video_id: str, text: str) -> str:
         return api.commentThreads().insert(part="snippet", body=body).execute()["id"]
     except HttpError as exc:
         raise ProviderError(f"YouTube: {exc.reason}") from exc
+
+
+def set_thumbnail(video_id: str, image: Path) -> None:
+    """Make the cover a video's thumbnail. YouTube takes it for Shorts too since November 2026,
+    once the video is processed, and only on channels that are verified."""
+    from googleapiclient.errors import HttpError
+    from googleapiclient.http import MediaFileUpload
+
+    media = MediaFileUpload(str(image), mimetype="image/jpeg")
+    try:
+        data_api().thumbnails().set(videoId=video_id, media_body=media).execute()
+    except HttpError as exc:
+        if exc.resp.status == 403:
+            raise ProviderError(
+                "YouTube allows custom thumbnails only on verified channels. Verify yours with a "
+                "phone number at youtube.com/verify, and the next run sets it"
+            ) from exc
+        raise ProviderError(f"YouTube thumbnail: {exc.reason}") from exc
 
 
 def check() -> str:

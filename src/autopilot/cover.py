@@ -41,6 +41,7 @@ FULL = 0.35  # a picture covering less of its frame than this is brought closer
 CLOSEST = 2.5  # how far it may be brought closer, before the dots look blown up
 SEEN = (WIDTH, 1000)  # the part of the cover where the picture shows before it fades
 MOST_FRAMES = 8
+MOST_BYTES = 2_000_000
 
 
 def picture_times(job: VideoJob) -> list[float]:
@@ -183,5 +184,9 @@ def make_cover(job: VideoJob, video: Path, config: Config) -> Path:
                           (MARGIN, headline_top + top - TAG_GAP - TAG_HEIGHT))  # fmt: skip
     if logo := _logo(config):
         cover.alpha_composite(logo, (LOGO_LEFT, LOGO_TOP))
-    cover.convert("RGB").save(dest, quality=92)
+    picture, quality = cover.convert("RGB"), 92
+    picture.save(dest, quality=quality)
+    while dest.stat().st_size > MOST_BYTES and quality > 60:  # YouTube's limit for thumbnails
+        quality -= 8
+        picture.save(dest, quality=quality)
     return dest

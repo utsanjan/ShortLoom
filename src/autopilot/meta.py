@@ -240,20 +240,37 @@ def _cover(job: VideoJob, video: Path, config: Config) -> tuple[dict, str | None
         return {"thumb_offset": round((job.thumbnail_frame_s or THUMBNAIL_AT) * 1000)}, None
 
 
-def _facebook_cover(video_id: str, job: VideoJob, video: Path, config: Config) -> None:
-    """Meta doesn't promise that Reels accept a thumbnail, so this only tries."""
+def cover_due(job: VideoJob, now: datetime) -> bool:
+    """A Facebook Reel, scheduled or live this past week, still without the designed cover."""
+    post = job.social.get("facebook")
+    if not (post and post.id) or post.cover_set or post.cover_attempts >= MAX_ATTEMPTS:
+        return False
+    return bool(job.youtube.publish_at and now <= job.youtube.publish_at + timedelta(days=7))
+
+
+def _facebook_cover(job: VideoJob, config: Config, state: Any, bot: Any, locate: Any) -> None:
+    """Make the cover the Reel's thumbnail. It works on scheduled Reels too."""
+    post = job.social["facebook"]
     try:
-        cover = make_cover(job, video, config)
+        cover = make_cover(job, locate(job, config), config)
         with cover.open("rb") as handle:
             _graph(
                 "POST",
-                f"{video_id}/thumbnails",
+                f"{post.id}/thumbnails",
                 job.id,
                 data={"is_preferred": "true"},
                 files={"source": (cover.name, handle, "image/jpeg")},
             )
     except (AutopilotError, OSError) as exc:
-        for_job(log, job.id).warning("Facebook kept its own thumbnail: %s", exc)
+        for_job(log, job.id).warning("Facebook cover failed: %s", exc)
+        post.cover_attempts += 1
+        state.save_job(job)
+        if post.cover_attempts >= MAX_ATTEMPTS:
+            tell_once(state, bot, "facebook_cover", f"⚠️ Facebook didn't take the cover: {exc}")
+        return
+    post.cover_set = True
+    state.save_job(job)
+    solved(state, "facebook_cover")
 
 
 def post_comment(object_id: str, text: str, job_id: str | None) -> str:
@@ -435,9 +452,9 @@ def share_due(
                 text = caption(job)
                 assert job.youtube.publish_at
                 if platform == "facebook":
-                    reel = post_facebook(video, text, job.youtube.publish_at, job.id)
-                    job.social[platform] = reel
-                    _facebook_cover(reel.id or "", job, video, config)
+                    job.social[platform] = post_facebook(
+                        video, text, job.youtube.publish_at, job.id
+                    )
                 else:
                     cover, photo = _cover(job, video, config)
                     try:
@@ -467,6 +484,8 @@ def share_due(
                 except AutopilotError as exc:
                     logger.warning("Could not send the notice: %s", exc)
         share = config.settings.share
+        if "facebook" in names and cover_due(job, now):
+            _facebook_cover(job, config, state, bot, locate)
         for platform in names:
             if share.stories and story_due(job, platform, now):
                 done += _share_story(job, platform, config, state, bot, locate)

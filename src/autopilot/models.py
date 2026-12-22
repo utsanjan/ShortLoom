@@ -119,6 +119,8 @@ class YouTubeInfo(BaseModel):
     uploaded_at: datetime | None = None
     comment_id: str | None = None
     comment_attempts: int = 0
+    cover_set: bool = False  # the designed cover is its thumbnail
+    cover_attempts: int = 0
 
 
 class SocialPost(BaseModel):
@@ -132,6 +134,8 @@ class SocialPost(BaseModel):
     error: str | None = None
     comment_id: str | None = None
     comment_attempts: int = 0
+    cover_set: bool = False  # Facebook only: the designed cover is its thumbnail
+    cover_attempts: int = 0
 
 
 class VideoJob(BaseModel):

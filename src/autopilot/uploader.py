@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from autopilot import github, meta, youtube
 from autopilot.config import Config, upload_mode
+from autopilot.cover import make_cover
 from autopilot.errors import AutopilotError, ProviderError, QuotaExceeded
 from autopilot.models import JobStatus, VideoJob, now_utc
 from autopilot.review_bot import record_failure, shrink_for_telegram
@@ -185,6 +186,46 @@ def comment_due(config: Config, state: State, bot: Telegram, now: datetime | Non
             continue
         state.save_job(job)
         meta.solved(state, "youtube_comment")
+        done += 1
+    return done
+
+
+COVER_AFTER = timedelta(minutes=10)  # YouTube takes a thumbnail only once the video is processed
+COVER_WINDOW = timedelta(days=7)  # covers are set on videos up to a week after they went live
+COVER_TRIES = 3
+
+
+def cover_due(
+    config: Config, state: State, bot: Telegram, locate=None, now: datetime | None = None
+) -> int:
+    """Make the designed cover the thumbnail of each recent YouTube video. Returns how many."""
+    now = now or now_utc()
+    if upload_mode() != "api" or state.bot.paused:
+        return 0
+    locate = locate or locate_video
+    done = 0
+    for job in state.with_status(JobStatus.UPLOADED, JobStatus.PUBLISHED):
+        info = job.youtube
+        if not info.video_id or info.cover_set or info.cover_attempts >= COVER_TRIES:
+            continue
+        if info.uploaded_at and now < info.uploaded_at + COVER_AFTER:
+            continue
+        if info.publish_at and info.publish_at + COVER_WINDOW < now:
+            continue
+        try:
+            youtube.set_thumbnail(info.video_id, make_cover(job, locate(job, config), config))
+        except AutopilotError as exc:
+            for_job(log, job.id).warning("YouTube cover failed: %s", exc)
+            info.cover_attempts += 1
+            state.save_job(job)
+            if info.cover_attempts >= COVER_TRIES:
+                meta.tell_once(
+                    state, bot, "youtube_cover", f"⚠️ Couldn't set the cover on YouTube: {exc}"
+                )
+            continue
+        info.cover_set = True
+        state.save_job(job)
+        meta.solved(state, "youtube_cover")
         done += 1
     return done
 

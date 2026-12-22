@@ -377,9 +377,26 @@ def test_without_a_cover_the_hook_frame_is_used(fake, config, state, bot, schedu
     assert state.job(job.id).social["instagram"].id == "igmedia"
 
 
-def test_facebook_reels_try_the_cover_as_thumbnail(fake, config, state, bot, scheduled):
+def test_facebook_reels_get_the_cover_even_when_already_scheduled(
+    fake, config, state, bot, scheduled
+):
+    job, video = scheduled(5)
+    job.social["facebook"] = SocialPost(id="oldreel")  # scheduled before covers existed
+    state.save_job(job)
+    meta.share_due(config, state, bot, lambda j, c: video)
+    assert any(c[1].endswith("oldreel/thumbnails") for c in fake.calls)
+    assert state.job(job.id).social["facebook"].cover_set
+    calls = len(fake.calls)
+    meta.share_due(config, state, bot, lambda j, c: video)
+    assert len(fake.calls) == calls  # once
+
+
+def test_a_refused_facebook_cover_is_told_once(fake, config, state, bot, scheduled):
     job, video = scheduled(5)
     fake.refuse = {"/thumbnails": "Meta thumbnails failed: HTTP 400: not for reels"}
     assert meta.share_due(config, state, bot, lambda j, c: video) == 1  # posted anyway
-    assert any(c[1].endswith("fbvid/thumbnails") for c in fake.calls)
     assert state.job(job.id).social["facebook"].id == "fbvid"
+    for _ in range(meta.MAX_ATTEMPTS + 1):
+        meta.share_due(config, state, bot, lambda j, c: video)
+    assert state.job(job.id).social["facebook"].cover_attempts == meta.MAX_ATTEMPTS
+    assert sum("didn't take the cover" in m for m in bot.messages) == 1
