@@ -159,7 +159,7 @@ class ChatterboxVoice:
         from chatterbox.tts_turbo import ChatterboxTurboTTS
 
         self.ensure_models()
-        engine = ChatterboxTurboTTS.from_pretrained(self.model_dir, device="cpu")
+        engine = ChatterboxTurboTTS.from_local(self.model_dir, "cpu")
         engine.watermarker = NullWatermarker() 
         engine.prepare_conditionals(str(self.reference()), norm_loudness=False)
         return engine
