@@ -20,6 +20,7 @@ from autopilot.review_bot import ReviewBot, explain, nudge
 from autopilot.state import State
 from autopilot.stories import Scout, card_text, collect
 from autopilot.telegram import Telegram
+from autopilot.tracking import take_snapshots
 from autopilot.uploader import comment_due, cover_due, locate_video, upload_due
 from autopilot.utils.ffmpeg import find_ffmpeg, run_ffmpeg
 from autopilot.utils.logging import in_public_ci, redact, setup_logging
@@ -342,13 +343,16 @@ def cmd_upload_due(args: argparse.Namespace) -> int:
         print(f"Made {shared} Instagram and Facebook posts.")
         print(f"Posted {comment_due(config, state, bot)} comments on YouTube.")
         print(f"Set {cover_due(config, state, bot)} covers on YouTube.")
+        print(f"Saved {take_snapshots(config, state, bot)} snapshots of video numbers.")
     return 0
 
 
 def cmd_analytics(args: argparse.Namespace) -> int:
     config = cfg.load_config()
     performance = run_analytics(
-        _state(config, read_only=args.dry_run), Telegram.from_env(args.dry_run)
+        _state(config, read_only=args.dry_run),
+        Telegram.from_env(args.dry_run),
+        config.channel.schedule,
     )
     print(f"Scored {len(performance.videos) if performance else 0} videos.")
     return 0

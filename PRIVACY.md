@@ -11,13 +11,13 @@ Anyone can run their own copy. In this policy, "you" means the person who runs a
 ShortLoom uses YouTube API Services. When you connect your Google account, it asks for permission to:
 
 - **Upload videos** to your channel. It uploads only videos you have approved, and sets their thumbnails.
-- **View your YouTube account.** It uses this to read your channel's name and check that the connection works.
-- **View your YouTube Analytics reports.** It reads the views, average percentage watched, likes, subscribers gained and how many viewers were still watching at each moment, for videos made with ShortLoom.
+- **View your YouTube account.** It uses this to read your channel's name, check that the connection works, and read the public view, like and comment counts of its videos.
+- **View your YouTube Analytics reports.** It reads the views, the views that lasted past the first seconds, average percentage watched, likes, shares, subscribers gained and how many viewers were still watching at each moment, for videos made with ShortLoom.
 - **Manage your YouTube videos.** Google's name for this permission also covers captions, which ShortLoom doesn't touch. It uses it for two things: posting one comment, a question for viewers, under each of its videos once the video is live, and deleting a scheduled video, before it goes live, when you tap 🗑 Cancel. Sign-ins made before this permission was added don't have it, and then neither works.
 
 It never sees your Google password, and it doesn't read your email, contacts or files.
 
-If you also connect Instagram and Facebook, ShortLoom uses Meta's Graph API with a Page access token. It asks for permission to see your Pages, read their basic details, publish Reels and stories to your Facebook Page and to the Instagram professional account linked to it, post a comment under each of its Reels, set the thumbnail of its Facebook Reels, upload each Reel's cover to your Page as a hidden photo, which it deletes once Instagram has copied it, and read the views, reach, saves, shares and average watch time of its Instagram Reels. When you cancel a video, it deletes the Facebook Reel scheduled for it. It reads your Page's name and your Instagram username, to check that the connection works. It doesn't read your messages, other people's comments, your followers or your other posts.
+If you also connect Instagram and Facebook, ShortLoom uses Meta's Graph API with a Page access token. It asks for permission to see your Pages, read their basic details, publish Reels and stories to your Facebook Page and to the Instagram professional account linked to it, post a comment under each of its Reels, set the thumbnail of its Facebook Reels, upload each Reel's cover to your Page as a hidden photo, which it deletes once Instagram has copied it, read the views, reach, saves, shares, likes, comments, average watch time and the share of plays swiped away in the first seconds of its Instagram Reels, and read the view, like and comment counts of its Facebook Reels. When you cancel a video, it deletes the Facebook Reel scheduled for it. It reads your Page's name and your Instagram username, to check that the connection works. It doesn't read your messages, other people's comments, your followers or your other posts.
 
 ## How the data is used
 
@@ -36,7 +36,7 @@ ShortLoom doesn't sell your data or use it for advertising. It sends some of it 
 - **Meta (Instagram and Facebook)** receive your videos, with their titles and captions, if you connect them.
 - **Cloudflare** runs the relay that receives your Telegram messages and button taps, if you set it up. It keeps them until ShortLoom has collected them.
 - **Telegram** delivers the messages your bot sends you, including the weekly summary.
-- **Google Gemini and Groq**, the AI services that help write scripts, may receive the titles and lines of past videos, how well they did on YouTube and Instagram, the average percentage watched, and the line where the most viewers left. They don't receive your sign-in keys. Google may use what is sent to Gemini's free plan to improve its products.
+- **Google Gemini and Groq**, the AI services that help write scripts, may receive the titles and lines of past videos, how well they did on YouTube, Instagram and Facebook, the average percentage watched, the share of viewers who stayed past the first seconds, the line where the most viewers left, and the headlines of past stories with how many people they reached against the channel's usual. They don't receive your sign-in keys. Google may use what is sent to Gemini's free plan to improve its products.
 - **GitHub** runs the tool and stores the encrypted file, if you use GitHub Actions.
 
 Each service handles data under its own privacy policy. For Google and YouTube, see the [Google Privacy Policy](https://policies.google.com/privacy). For Instagram and Facebook, see the [Meta Privacy Policy](https://www.facebook.com/privacy/policy/). By using ShortLoom with YouTube, you also agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms).

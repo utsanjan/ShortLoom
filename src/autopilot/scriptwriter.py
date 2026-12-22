@@ -447,11 +447,21 @@ def _lessons(state: State) -> str:
     if len(seen) < MIN_FOR_LESSONS:
         return ""
     seen.sort(key=lambda v: -v.watched)
+    # Who stays past the first seconds depends on the opening alone, so it judges openings best.
+    if len(hooked := [v for v in seen if v.stayed is not None]) >= MIN_FOR_LESSONS:
+        openings = sorted(hooked, key=lambda v: -(v.stayed or 0))
+    else:
+        openings = seen
 
     def line(video: VideoStats) -> str:
         script = jobs[video.job_id].script
         assert script
-        return f"{video.watched:.0f}% watched: {_first_sentence(script.lines[0].text)}"
+        if openings is seen:
+            return f"{video.watched:.0f}% watched: {_first_sentence(script.lines[0].text)}"
+        return (
+            f"{video.stayed:.0f}% stayed past the first seconds: “{script.hook}” on screen, "
+            f"then {_first_sentence(script.lines[0].text)}"
+        )
 
     def drop(video: VideoStats) -> str:
         script = jobs[video.job_id].script
@@ -470,8 +480,8 @@ def _lessons(state: State) -> str:
     lost = sorted(filter(has_drop, seen), key=lambda v: -v.drop_pct)
     text = (
         "How past videos on this channel did. Learn from what held viewers, but don't copy it.\n"
-        f"Best openings:\n{bullets([line(v) for v in seen[:3]])}\n"
-        f"Weakest openings:\n{bullets([line(v) for v in seen[-3:]])}"
+        f"Best openings:\n{bullets([line(v) for v in openings[:3]])}\n"
+        f"Weakest openings:\n{bullets([line(v) for v in openings[-3:]])}"
     )
     if lost:
         text += (

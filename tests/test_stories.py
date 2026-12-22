@@ -18,7 +18,17 @@ from autopilot.facts import (
 )
 from autopilot.llm.base import LLMClient
 from autopilot.metadata import write_metadata
-from autopilot.models import Graphic, JobStatus, Story, StoryItem, StoryStatus, Topic, now_utc
+from autopilot.models import (
+    Graphic,
+    JobStatus,
+    Snapshot,
+    Story,
+    StoryItem,
+    StoryStatus,
+    Topic,
+    YouTubeInfo,
+    now_utc,
+)
 from autopilot.review_bot import ReviewBot, parse_update
 from autopilot.schedule import publish_time
 from autopilot.scriptwriter import (
@@ -332,6 +342,32 @@ def test_full_queue_and_open_stories_stop_the_search(scout, state):
     assert scouting.run(queue_full=True) == []
     state.stories = [make_story() for _ in range(3)]
     assert scouting.run() == [] and not provider.prompts
+
+
+def test_the_picker_hears_which_stories_spread(scout, state, make_job):
+    start = datetime(2026, 11, 1, 13, 30, tzinfo=UTC)
+    for n, views in enumerate([10, 20, 30, 40, 50, 400]):
+        story = make_story(headline=f"Story {n}", status=StoryStatus.USED,
+                           items=[item(url=f"https://www.medianama.com/old{n}")])  # fmt: skip
+        state.stories.append(story)
+        at = start + timedelta(days=n)
+        shot = Snapshot(platform="youtube", age="1d", taken_at=at, views=views)
+        topic = Topic(title=f"t{n}", source="story", story_id=story.id)
+        info = YouTubeInfo(video_id=f"v{n}", publish_at=at)
+        make_job(JobStatus.PUBLISHED, topic=topic, youtube=info, snapshots=[shot])
+    scouting, provider = scout()
+    scouting.run()
+    best, worst = provider.prompts[0].split("Best:\n")[1].split("Weakest:\n")
+    assert best.startswith("- 12.9× the usual reach: Story 5\n")
+    assert worst.split("\n\n")[0].endswith("- 0.3× the usual reach: Story 0")
+    assert "\n\nAlready covered or offered" in provider.prompts[0]
+
+
+def test_too_few_measured_videos_tell_the_picker_nothing(scout, state, make_job):
+    scouting, provider = scout()
+    scouting.run()
+    assert "usual reach" not in provider.prompts[0]
+    assert "\n\nAlready covered or offered" in provider.prompts[0]
 
 
 def test_old_stories_expire(scout, state):

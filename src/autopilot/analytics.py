@@ -1,8 +1,10 @@
 """Weekly stats: score recent videos and send a summary.
 
-YouTube gives views, watch time and each video's retention curve, which shows the scene where
-most viewers left. Instagram gives its own views and watch time. Both feed `_lessons` in
-`scriptwriter.py`, so the next scripts learn from them.
+YouTube gives views, watch time, the views that lasted past the first seconds, and each video's
+retention curve, which shows the scene where most viewers left. Instagram gives its own views,
+watch time and the share of plays swiped away at once. Both feed `_lessons` in
+`scriptwriter.py`, so the next scripts learn from them. The message also says what `tracking`
+and `timing` learned: the usual first day on each platform, and the best publish time so far.
 """
 
 from __future__ import annotations
@@ -15,7 +17,8 @@ from itertools import pairwise
 from statistics import mean
 from typing import Any
 
-from autopilot import meta, youtube
+from autopilot import meta, timing, tracking, youtube
+from autopilot.config import Schedule
 from autopilot.errors import AutopilotError, ProviderError
 from autopilot.models import JobStatus, Performance, VideoJob, VideoStats, now_utc
 from autopilot.state import State
@@ -24,7 +27,7 @@ from autopilot.telegram import Telegram
 log = logging.getLogger(__name__)
 
 WINDOW_DAYS = 28
-METRICS = ["views", "averageViewPercentage", "likes", "subscribersGained"]
+METRICS = ["views", "engagedViews", "averageViewPercentage", "likes", "shares", "subscribersGained"]
 MIN_FOR_ADVICE = 4
 MIN_FOR_CURVE = 100  # with fewer views, the retention curve is mostly noise
 
@@ -132,11 +135,7 @@ def instagram_rows(state: State, bot: Any, jobs: Iterable[VideoJob]) -> dict[str
             found[job.id] = meta.instagram_insights(reel.id, job.id)
         except AutopilotError as exc:
             if meta.lacks_permission(exc):
-                meta.tell_once(
-                    state, bot, "instagram_insights_permission", "📊 To learn from Instagram "
-                    f"too, your Meta token needs the {meta.NEEDS['instagram_insights']} "
-                    f"permission. {meta.NEW_TOKEN}",
-                )  # fmt: skip
+                meta.insights_refused(state, bot)
                 return {}
             log.warning("No Instagram numbers for %s: %s", reel.id, exc)
     if found:
@@ -183,8 +182,10 @@ def score(
                 format_id=job.format_id,
                 cluster=job.script.cluster if job.script else "",
                 views=int(row.get("views", 0)),
+                engaged_views=int(row.get("engagedViews", 0)),
                 avg_view_pct=round(row.get("averageViewPercentage", 0), 1),
                 likes=int(row.get("likes", 0)),
+                shares=int(row.get("shares", 0)),
                 subs_gained=int(row.get("subscribersGained", 0)),
                 seconds=seconds,
                 drop_scene=drop_scene,
@@ -194,6 +195,7 @@ def score(
                 ig_saves=int(ig.get("saved", 0)),
                 ig_shares=int(ig.get("shares", 0)),
                 ig_watch_pct=round(watch_ms / 10 / seconds, 1) if seconds else 0,
+                ig_skip_rate=ig.get("reels_skip_rate"),
             )
         )
     videos.sort(key=lambda v: v.score, reverse=True)
@@ -220,7 +222,7 @@ def suggestion(performance: Performance) -> str:
     return "Performance is even across formats. Try a bolder opinion next week."
 
 
-def summary_text(performance: Performance) -> str:
+def summary_text(performance: Performance, notes: Iterable[str] = ()) -> str:
     def line(video: VideoStats) -> str:
         text = f"• {video.title}: {video.views:,} views, {video.avg_view_pct:.0f}% watched"
         if video.ig_views:
@@ -238,12 +240,24 @@ def summary_text(performance: Performance) -> str:
             f"\nBiggest drop: {worst.drop_pct:.0f}% of viewers left in scene "
             f"{(worst.drop_scene or 0) + 1} of “{worst.title}”"
         )
+    if len(hooked := [v for v in videos if v.stayed is not None]) >= 2:
+        best = max(hooked, key=lambda v: v.stayed or 0)
+        parts.append(
+            f"Strongest opening: {best.stayed:.0f}% stayed past the first seconds of “{best.title}”"
+        )
+    if shared := [v for v in videos if v.shares + v.ig_shares]:
+        top = max(shared, key=lambda v: v.shares + v.ig_shares)
+        parts.append(f"Most shared: “{top.title}”, {top.shares + top.ig_shares:,} shares")
+    if notes := [note for note in notes if note]:
+        parts += ["", *notes]
     parts.append(f"\nBest format: {next(iter(performance.by_format), 'none yet')}")
     parts.append(f"Suggestion: {suggestion(performance)}")
     return "\n".join(parts)
 
 
-def run_analytics(state: State, bot: Telegram) -> Performance | None:
+def run_analytics(
+    state: State, bot: Telegram, schedule: Schedule | None = None
+) -> Performance | None:
     jobs = recent_jobs(state)
     if not jobs:
         log.info("No linked uploads in the last %d days", WINDOW_DAYS)
@@ -252,5 +266,6 @@ def run_analytics(state: State, bot: Telegram) -> Performance | None:
     rows = fetch_rows([job.youtube.video_id for job in jobs if job.youtube.video_id])
     state.performance = score(jobs, rows, instagram_rows(state, bot, jobs), drops(jobs, rows))
     state.save_performance()
-    bot.send_message(summary_text(state.performance))
+    notes = [tracking.usual_text(jobs), timing.summary(state, schedule) if schedule else ""]
+    bot.send_message(summary_text(state.performance, notes))
     return state.performance

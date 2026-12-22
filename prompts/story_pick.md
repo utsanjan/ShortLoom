@@ -19,7 +19,7 @@ For each one return:
 Skip entries that only explain a term, a tool, a technique or a law, and lists. Skip stories about sex crimes, children, leaked private lives, or someone who is only accused. Also skip these subjects:
 $banned
 
-Already covered or offered. Don't pick these events again:
+${record}Already covered or offered. Don't pick these events again:
 $covered
 
 Entries:

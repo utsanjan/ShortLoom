@@ -29,7 +29,7 @@ ShortLoom finds true stories, turns each one into a short vertical video with na
 - **Posts at the right time.** Each approved video goes live at your publish time, on every account you connected.
 - **Starts the conversation.** Once a video is live, it asks viewers a question in the comments, on every platform.
 - **Brings followers to each new Reel.** A teaser goes to your Instagram and Facebook story: the opening scenes, then a card that sends people to your profile for the rest.
-- **Gets better as you go.** Once your videos have views, it learns which openings kept people watching and which lines made them swipe away, on YouTube and Instagram.
+- **Gets better as you go.** It measures every video at the same ages on YouTube, Instagram and Facebook, and learns which openings stopped the scroll, which lines made people swipe away and which stories spread. Give it a few times to choose from, and it learns which publish time reaches the most people. When a video takes off, it tells you at once.
 
 ## 📅 A day with ShortLoom
 

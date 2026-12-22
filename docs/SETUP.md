@@ -103,7 +103,7 @@ Once a Reel is live, ShortLoom also:
 
 - **Puts a teaser in the story.** The first few scenes, cut before the answer, then a card: "Full story on my profile". A story posted through Meta's API can't link to the Reel, and a full copy would use up the views the Reel needs. Meta's docs say only Business accounts can post Instagram stories through the API, so with a Creator account only Facebook gets the teaser. The bot tells you once if Instagram refuses.
 - **Asks a question in the comments,** written with the title. YouTube gets it too, about five minutes after the video goes public. Nobody can pin a comment through the API, so pin it yourself if you like.
-- **Reads each Instagram Reel's numbers** for the weekly summary and the lessons for later scripts.
+- **Reads each Reel's numbers** on Instagram and Facebook, for the weekly summary and to learn from them (section 13). On Facebook these are the public view, like and comment counts, which need no extra permission.
 
 1. On [Meta for Developers](https://developers.facebook.com/apps/), create an app of type **Business**, and add the products **Facebook Login for Business** and **Instagram**.
 2. Under **App settings → Basic**, copy the app ID and secret into `.env` as `META_APP_ID` and `META_APP_SECRET`. Fill in the privacy policy URL with this repo's [PRIVACY.md](../PRIVACY.md), then switch the app to **Live**. In development mode, Facebook posts are visible only to you.
@@ -206,7 +206,7 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 
 | What | Where |
 |---|---|
-| Publish time | `publish_slots` in `config/channel.yaml`, in your `timezone`. Then update the `CHANNEL_YAML` secret on GitHub |
+| Publish time | `publish_slots` in `config/channel.yaml`, in your `timezone`. List more times than `max_videos_per_day`, and ShortLoom learns which one reaches the most people (section 13). Then update the `CHANNEL_YAML` secret on GitHub |
 | Videos a day | `max_videos_per_day` in `config/channel.yaml` |
 | Topics | the `stories` sources in `config/settings.yaml`, and the niche and formats in `config/channel.yaml` |
 | How long a story waits for your take | `keep_days` in `config/settings.yaml` (5 days) |
@@ -220,3 +220,11 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 | AI models | the `llm` list in `config/settings.yaml`, tried in order |
 
 After changing `config/channel.yaml`, paste the whole file into the `CHANNEL_YAML` secret again, because GitHub reads its copy from there.
+
+## 13. How it learns from your numbers
+
+- **It measures every video at the same ages.** 3 hours, a day and a week after a video goes live, ShortLoom saves its views, likes and comments on YouTube, Instagram and Facebook, and on Instagram also its reach, shares, saves and the share of viewers who swiped away in the first seconds. Videos compared at the same age compare fairly; their totals don't, because older videos have had longer to collect views.
+- **It finds your best publish time.** List more times than `max_videos_per_day` in `publish_slots`, for example `["13:00", "17:30", "19:00", "20:30", "22:00"]` with one video a day, and ShortLoom picks one of them for each day. At first it tries them about equally. Then the times that reached more people in a video's first day get more of the days, and the others are still tried now and then. It compares each video only with videos from the same week, so a growing channel or one viral video doesn't fool it. Expect months, not days: a video's story changes its reach far more than its time does. In simulations, a time that truly reaches 30% more people got about a quarter of the days in the first month, and half after six months. Choose only times you're happy to post at, since each one is used now and then. The weekly summary says which time leads and how often it's used.
+- **It learns what works.** Openings are judged by how many viewers stayed past the first seconds, which only the opening decides. Once 6 videos have numbers, the story picker also hears which earlier stories reached the most people against your usual, and which the fewest.
+- **It tells you when a video takes off.** When a video gets at least three times your usual views after 3 hours or a day, and at least 200, the bot tells you at once, so you can answer its comments while it spreads.
+- **The weekly summary,** every Sunday, covers the last 28 days: the top and bottom videos, where viewers left, the strongest opening, the most shared video, your usual first day on each platform, and the best publish time so far.

@@ -317,6 +317,28 @@ def test_past_retention_reaches_the_prompt(config, state, make_job, llm, provide
     assert expected in prompt
 
 
+def test_openings_are_judged_by_who_stayed_past_the_first_seconds(
+    config, state, make_job, llm, provider
+):
+    videos = []
+    for number in range(6):
+        job = make_job(JobStatus.PUBLISHED)
+        job.script.hook, job.script.lines[0].text = f"Hook {number}", f"Opening {number}. More."
+        videos.append(
+            VideoStats(job_id=job.id, video_id=str(number), title="t", format_id="f",
+                       views=100, engaged_views=90 - 10 * number, avg_view_pct=40 + 10 * number)
+        )  # fmt: skip
+    state.performance = Performance(videos=videos)
+    write_script(make_job(JobStatus.IDEA, script=None), config, state, llm)
+    prompt = provider.prompts[0]
+    first = (
+        "Best openings:\n- 90% stayed past the first seconds: “Hook 0” on screen, then Opening 0."
+    )
+    assert first in prompt
+    assert "- 40% stayed past the first seconds: “Hook 5” on screen, then Opening 5." in prompt
+    assert "watched:" not in prompt
+
+
 def test_formats_and_styles_rotate(config, state, make_job):
     ink = config.channel.visual_styles[0]
     assert choose_format_and_style(config, state)[1] == ink.id  # one style is enough

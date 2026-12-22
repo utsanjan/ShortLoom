@@ -22,7 +22,7 @@ from autopilot.models import (
     now_utc,
 )
 from autopilot.render import build_shrink_args
-from autopilot.schedule import local_label, next_free_slot, publish_time, taken_slots
+from autopilot.schedule import local_label, publish_time, upcoming_slot
 from autopilot.state import State
 from autopilot.stories import article_to_use
 from autopilot.telegram import MAX_UPLOAD, Buttons, Keyboard, Telegram
@@ -318,7 +318,7 @@ def nudge(config: Config, state: State, bot: Telegram | None, queued: int) -> bo
     waiting = [s for s in state.stories_with(StoryStatus.WAITING) if s.message_id]
     if not waiting:
         return False
-    slot = next_free_slot(config.channel.schedule, taken_slots(state), now)
+    slot = upcoming_slot(state, config.channel.schedule, now)
     bot.send_message(
         f"📭 Nothing is lined up for {local_label(slot, config.channel.schedule)}.\n"
         "Tap a take on this story, and the video will be ready in time 👇",
@@ -769,7 +769,7 @@ class ReviewBot:
 
         if not (scheduled or approved or making or ready or state.with_status(JobStatus.IN_REVIEW)):
             try:
-                slot = next_free_slot(schedule, taken_slots(state), now)
+                slot = upcoming_slot(state, schedule, now)
                 lines += ["", f"📭 Nothing is lined up for {when(slot)}."]
             except AutopilotError:
                 pass

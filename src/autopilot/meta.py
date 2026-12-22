@@ -40,7 +40,10 @@ UPLOAD_TRIES = 2  # a refused upload is sent once more, into the same container
 AFTER_REFUSAL = 18  # about three minutes to see whether a refused upload finished anyway
 
 STORY_WINDOW = timedelta(hours=12)  # a teaser for an older Reel isn't worth a story
-IG_METRICS = ("views", "reach", "saved", "shares", "ig_reels_avg_watch_time")
+IG_METRICS = (
+    "views", "reach", "saved", "shares", "likes", "comments", "ig_reels_avg_watch_time",
+    "reels_skip_rate",
+)  # fmt: skip
 # What each feature needs on top of the permissions for posting Reels
 NEEDS = {
     "instagram_comment": "instagram_manage_comments",
@@ -97,6 +100,14 @@ def tell_once(state: Any, bot: Any, key: str, text: str) -> None:
             bot.send_message(text)
         except AutopilotError as exc:
             log.warning("Could not send the notice: %s", exc)
+
+
+def insights_refused(state: Any, bot: Any) -> None:
+    """Tell me once that the token can't read Instagram's numbers."""
+    tell_once(
+        state, bot, "instagram_insights_permission", "📊 To learn from Instagram too, your Meta "
+        f"token needs the {NEEDS['instagram_insights']} permission. {NEW_TOKEN}",
+    )  # fmt: skip
 
 
 def solved(state: Any, *keys: str) -> None:
@@ -279,7 +290,8 @@ def post_comment(object_id: str, text: str, job_id: str | None) -> str:
 
 
 def instagram_insights(media_id: str, job_id: str | None = None) -> dict[str, float]:
-    """A Reel's views, reach, saves, shares and average watch time in milliseconds."""
+    """A Reel's views, reach, saves, shares, likes, comments, average watch time in milliseconds,
+    and the share of plays swiped away in the first seconds (`reels_skip_rate`)."""
     answer = _graph("GET", f"{media_id}/insights", job_id, params={"metric": ",".join(IG_METRICS)})
     found: dict[str, float] = {}
     for item in answer.get("data", []):
@@ -288,6 +300,19 @@ def instagram_insights(media_id: str, job_id: str | None = None) -> dict[str, fl
         if isinstance(value, int | float):
             found[item.get("name", "")] = float(value)
     return found
+
+
+def facebook_numbers(video_id: str, job_id: str | None = None) -> dict[str, float]:
+    """A Facebook Reel's public views, likes and comments. Its insights would need the
+    read_insights permission; these counts don't."""
+    fields = "views,likes.summary(true).limit(0),comments.summary(true).limit(0)"
+    answer = _graph("GET", video_id, job_id, params={"fields": fields})
+
+    def total(name: str) -> float:
+        return float(((answer.get(name) or {}).get("summary") or {}).get("total_count") or 0)
+
+    return {"views": float(answer.get("views") or 0), "likes": total("likes"),
+            "comments": total("comments")}  # fmt: skip
 
 
 def _publish_instagram(video: Path, fields: dict, job_id: str | None, sleep: Any) -> str:

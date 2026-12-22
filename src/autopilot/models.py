@@ -123,6 +123,21 @@ class YouTubeInfo(BaseModel):
     cover_attempts: int = 0
 
 
+class Snapshot(BaseModel):
+    """A video's numbers on one platform at a set age, so videos are compared at the same age."""
+
+    platform: Literal["youtube", "instagram", "facebook"]
+    age: str  # a key of `tracking.AGES`: "3h", "1d" or "7d"
+    taken_at: datetime
+    views: int = 0
+    likes: int = 0
+    comments: int = 0
+    shares: int | None = None  # Instagram only
+    saves: int | None = None  # Instagram only
+    reach: int | None = None  # Instagram only: the accounts that saw it
+    skip_rate: float | None = None  # Instagram only: % of plays swiped away in the first seconds
+
+
 class SocialPost(BaseModel):
     """A Reel on Instagram or Facebook, or the teaser in its story."""
 
@@ -166,6 +181,8 @@ class VideoJob(BaseModel):
     metadata: VideoMetadata | None = None
     youtube: YouTubeInfo = YouTubeInfo()
     social: dict[str, SocialPost] = {}  # "instagram" and "facebook"
+    snapshots: list[Snapshot] = []  # its numbers on each platform at set ages (tracking.py)
+    takeoff_told: bool = False  # I was told it is doing far better than usual
     telegram_message_id: int | None = None
     progress_message_id: int | None = None  # the message that shows how far along it is
     approved: bool = False
@@ -253,8 +270,10 @@ class VideoStats(BaseModel):
     format_id: str
     cluster: str = ""
     views: int = 0
+    engaged_views: int = 0  # views that lasted past the first seconds
     avg_view_pct: float = 0
     likes: int = 0
+    shares: int = 0
     subs_gained: int = 0
     seconds: float = 0  # how long the video is
     # Where the most viewers left, after the opening: the scene's index, and the share who left.
@@ -265,6 +284,20 @@ class VideoStats(BaseModel):
     ig_saves: int = 0
     ig_shares: int = 0
     ig_watch_pct: float = 0  # average watch time as a share of the video
+    ig_skip_rate: float | None = None  # % of Instagram plays swiped away in the first seconds
+
+    @property
+    def stayed(self) -> float | None:
+        """The share of viewers who stayed past the first seconds, which only the opening decides,
+        on YouTube and Instagram together."""
+        parts = []
+        if self.views and self.engaged_views:
+            parts.append((self.views, min(100.0, 100 * self.engaged_views / self.views)))
+        if self.ig_views and self.ig_skip_rate is not None:
+            parts.append((self.ig_views, 100 - self.ig_skip_rate))
+        if not parts:
+            return None
+        return sum(views * share for views, share in parts) / sum(views for views, _ in parts)
 
     @property
     def watched(self) -> float:

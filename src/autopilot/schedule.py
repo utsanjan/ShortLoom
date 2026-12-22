@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime, time, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from autopilot import timing
 from autopilot.config import Config, Schedule
 from autopilot.errors import AutopilotError
 from autopilot.models import JobStatus, VideoJob
@@ -20,7 +22,13 @@ def taken_slots(state: State) -> list[datetime]:
     return [job.youtube.publish_at for job in jobs if job.youtube.publish_at]
 
 
-def next_free_slot(schedule: Schedule, taken: list[datetime], now: datetime) -> datetime:
+def next_free_slot(
+    schedule: Schedule,
+    taken: list[datetime],
+    now: datetime,
+    order: Callable[[date], list[str]] | None = None,
+) -> datetime:
+    """The first free slot. `order` gives each day's times in the order to try them."""
     zone = ZoneInfo(schedule.timezone)
     used = {slot.astimezone(UTC) for slot in taken}
     per_day = Counter(slot.astimezone(zone).date() for slot in taken)
@@ -29,11 +37,16 @@ def next_free_slot(schedule: Schedule, taken: list[datetime], now: datetime) -> 
         day = today + timedelta(days=offset)
         if per_day[day] >= schedule.max_videos_per_day:
             continue
-        for text in schedule.publish_slots:
+        for text in order(day) if order else schedule.publish_slots:
             slot = datetime.combine(day, time.fromisoformat(text), zone).astimezone(UTC)
             if slot >= now + LEAD and slot not in used:
                 return slot
     raise AutopilotError(f"No free publish slot in the next {HORIZON_DAYS} days")
+
+
+def upcoming_slot(state: State, schedule: Schedule, now: datetime) -> datetime:
+    """The next free slot, each day's times tried in the order `timing` learned."""
+    return next_free_slot(schedule, taken_slots(state), now, timing.ranking(state, schedule))
 
 
 def publish_time(job: VideoJob, config: Config, state: State, now: datetime) -> datetime:
@@ -46,7 +59,7 @@ def publish_time(job: VideoJob, config: Config, state: State, now: datetime) -> 
         same_day = [t for t in taken if t.astimezone(ZoneInfo(schedule.timezone)).date() == day]
         if len(same_day) < schedule.max_videos_per_day:
             return soon
-    return next_free_slot(schedule, taken, now)
+    return upcoming_slot(state, schedule, now)
 
 
 def local_label(moment: datetime, schedule: Schedule) -> str:

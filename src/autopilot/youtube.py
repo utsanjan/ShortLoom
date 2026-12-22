@@ -109,6 +109,28 @@ def set_thumbnail(video_id: str, image: Path) -> None:
         raise ProviderError(f"YouTube thumbnail: {exc.reason}") from exc
 
 
+def statistics(video_ids: list[str]) -> dict[str, dict[str, float]]:
+    """Each video's public counts right now: views, likes and comments. Unlike YouTube Analytics,
+    they don't lag by days. One unit of quota per 50 videos."""
+    from googleapiclient.errors import HttpError
+
+    api, found = data_api(), {}
+    for start in range(0, len(video_ids), 50):
+        batch = video_ids[start : start + 50]
+        try:
+            answer = api.videos().list(part="statistics", id=",".join(batch)).execute(num_retries=3)
+        except HttpError as exc:
+            raise ProviderError(f"YouTube statistics: {exc.reason}") from exc
+        for item in answer.get("items", []):
+            counts = item.get("statistics", {})
+            found[item["id"]] = {
+                name: float(counts.get(key, 0))
+                for name, key in (("views", "viewCount"), ("likes", "likeCount"),
+                                  ("comments", "commentCount"))
+            }  # fmt: skip
+    return found
+
+
 def check() -> str:
     from googleapiclient.errors import HttpError
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import html
 import logging
+import math
 import random
 import re
 import time
@@ -20,10 +21,11 @@ from autopilot.config import Config, StorySettings, StorySource
 from autopilot.errors import AutopilotError, LLMError
 from autopilot.facts import unsupported_numbers
 from autopilot.llm.base import JSONGenerator, bullets, load_prompt
-from autopilot.models import Story, StoryItem, StoryStatus, now_utc
+from autopilot.models import JobStatus, Story, StoryItem, StoryStatus, VideoJob, now_utc
 from autopilot.state import State
 from autopilot.telegram import Buttons, Telegram
 from autopilot.topics import rejection_reason
+from autopilot.tracking import lift
 from autopilot.utils.retry import request
 from autopilot.utils.similarity import max_similarity
 from autopilot.web import HEADERS, WIKIPEDIA, Page, domain, on_domain, read_page, wikipedia
@@ -52,6 +54,7 @@ CLOSED_CASE = re.compile(r"\b(sentenced|convicted|guilty|prison|imprisonment)\b"
 SOURCE_WORDS = 1200  # how much of the original the script writer sees
 EXCERPT_WORDS = 600
 MIN_SOURCE_WORDS = 80  # less than this is a login wall or an error page
+MIN_FOR_RECORD = 6  # videos measured against the usual before the picker hears how they did
 MAX_LINKS = 14
 SAME_EVENT = 0.6
 NOT_SOURCES = frozenset(
@@ -255,6 +258,30 @@ class AnglesList(BaseModel):
 # Telegram cards
 
 
+def track_record(state: State) -> str:
+    """The stories that did best and worst against the channel's usual reach, in their first
+    week, or their first day while the week isn't over, so the picker learns what spreads here."""
+    jobs = state.with_status(JobStatus.UPLOADED, JobStatus.PUBLISHED)
+    rated = sorted(
+        ((value, job) for job in jobs if (value := lift(job, jobs, ("7d", "1d"))) is not None),
+        key=lambda pair: -pair[0],
+    )
+    if len(rated) < MIN_FOR_RECORD:
+        return ""
+
+    def line(value: float, job: VideoJob) -> str:
+        story = state.story(job.topic.story_id)
+        about = story.headline if story else job.topic.title
+        return f"{math.exp(value):.1f}× the usual reach: {about}"
+
+    return (
+        "How earlier stories did on this channel, against its usual reach. Lean toward the kinds "
+        "of story that did best, without repeating their events.\n"
+        f"Best:\n{bullets([line(*pair) for pair in rated[:3]])}\n"
+        f"Weakest:\n{bullets([line(*pair) for pair in rated[-3:]])}\n\n"
+    )
+
+
 def card_text(story: Story) -> str:
     seen = ", ".join(dict.fromkeys(item.source for item in story.items))
     lines = [f"🕵️ {story.headline}"]
@@ -392,6 +419,7 @@ class Scout:
                 count=wanted + 2,
                 banned=bullets(self.config.channel.persona.banned_topics),
                 covered=bullets((covered + self.state.used_topics)[-40:]),
+                record=track_record(self.state),
                 entries="\n".join(line(n, item) for n, item in enumerate(items, 1)),
             ),
             StoryPicks,
