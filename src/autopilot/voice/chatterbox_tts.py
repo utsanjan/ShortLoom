@@ -31,9 +31,11 @@ from autopilot.voice.kokoro_tts import SCENE_PAUSE, KokoroVoice, speakable
 
 log = logging.getLogger(__name__)
 
+
 class NullWatermarker:
     def apply_watermark(self, audio, *args, **kwargs):
         return audio
+
 
 REPO = "ResembleAI/chatterbox-turbo"
 REVISION = "749d1c1a46eb10492095d68fbcf55691ccf137cd"  # pinned, so the voice can't change by itself
@@ -160,7 +162,7 @@ class ChatterboxVoice:
 
         self.ensure_models()
         engine = ChatterboxTurboTTS.from_local(self.model_dir, "cpu")
-        engine.watermarker = NullWatermarker() 
+        engine.watermarker = NullWatermarker()
         engine.prepare_conditionals(str(self.reference()), norm_loudness=False)
         return engine
 

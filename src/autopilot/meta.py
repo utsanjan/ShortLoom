@@ -3,7 +3,8 @@
 One Page access token covers both: it posts to the Page, and to the Instagram professional
 account linked to it ("Instagram API with Facebook Login"). Facebook Reels are scheduled for
 the same time as the YouTube video. Instagram can't schedule, so its Reel is published once
-that time has come.
+that time has come. Once a Reel is live, a teaser goes to the story (`teaser.py`) and a question
+is posted under it.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any, Literal
 from autopilot.config import Config, env
 from autopilot.errors import AutopilotError, ProviderError
 from autopilot.models import JobStatus, SocialPost, VideoJob, now_utc
+from autopilot.teaser import make_teaser
 from autopilot.utils.logging import for_job
 from autopilot.utils.retry import request
 
@@ -34,6 +36,19 @@ POLL_SECONDS = 10
 POLL_LIMIT = 60  # about ten minutes for Instagram to process a video
 UPLOAD_TRIES = 2  # a refused upload is sent once more, into the same container
 AFTER_REFUSAL = 18  # about three minutes to see whether a refused upload finished anyway
+
+STORY_WINDOW = timedelta(hours=12)  # a teaser for an older Reel isn't worth a story
+IG_METRICS = ("views", "reach", "saved", "shares", "ig_reels_avg_watch_time")
+# What each feature needs on top of the permissions for posting Reels
+NEEDS = {
+    "instagram_comment": "instagram_manage_comments",
+    "facebook_comment": "pages_manage_engagement",
+    "instagram_insights": "instagram_manage_insights",
+}
+NEW_TOKEN = (
+    "Make a new token with scripts/get_meta_token.py, which lists the permissions, and save "
+    "META_PAGE_TOKEN in your GitHub secrets again."
+)
 
 Platform = Literal["facebook", "instagram"]
 PLATFORMS: tuple[Platform, ...] = ("facebook", "instagram")
@@ -62,6 +77,31 @@ def caption(job: VideoJob) -> str:
 
 def _token() -> str:
     return env("META_PAGE_TOKEN")
+
+
+def lacks_permission(exc: Exception) -> bool:
+    """Meta's answer when the token wasn't given the permission an action needs."""
+    return bool(re.search(r'"code":\s*(?:3|10|200)\b|\(#(?:3|10|200)\)|permission', str(exc), re.I))
+
+
+def tell_once(state: Any, bot: Any, key: str, text: str) -> None:
+    """Tell me about a problem the first time only, so a daily task doesn't repeat it daily."""
+    if key in state.bot.told:
+        return
+    state.bot.told.append(key)
+    state.save_bot()
+    if bot:
+        try:
+            bot.send_message(text)
+        except AutopilotError as exc:
+            log.warning("Could not send the notice: %s", exc)
+
+
+def solved(state: Any, *keys: str) -> None:
+    """Something that failed works again, so I'll hear if it breaks once more."""
+    if any(key in state.bot.told for key in keys):
+        state.bot.told = [key for key in state.bot.told if key not in keys]
+        state.save_bot()
 
 
 def _graph(method: str, path: str, job_id: str | None, **kwargs: Any) -> dict:
@@ -139,17 +179,53 @@ def post_instagram(
     video: Path, text: str, job_id: str | None, sleep: Any = time.sleep, feed: bool = False
 ) -> SocialPost:
     """With `feed` off, the Reel goes to the Reels tab only, not the grid or followers' feeds."""
+    fields = {"media_type": "REELS", "caption": text, "share_to_feed": feed}
+    media = _publish_instagram(video, fields, job_id, sleep)
+    link = _graph("GET", media, job_id, params={"fields": "permalink"}).get("permalink", "")
+    return SocialPost(id=str(media), url=link, posted_at=now_utc(), live_at=now_utc())
+
+
+def post_instagram_story(video: Path, job_id: str | None, sleep: Any = time.sleep) -> SocialPost:
+    """Meta's docs say only Business accounts can post stories through the API."""
+    media = _publish_instagram(video, {"media_type": "STORIES"}, job_id, sleep)
+    return SocialPost(id=str(media), posted_at=now_utc(), live_at=now_utc())
+
+
+def post_facebook_story(video: Path, job_id: str | None) -> SocialPost:
+    page = env("META_PAGE_ID")
+    start = _graph("POST", f"{page}/video_stories", job_id, json={"upload_phase": "start"})
+    video_id = start["video_id"]
+    url = start.get("upload_url") or f"{RUPLOAD}/video-upload/{VERSION}/{video_id}"
+    _upload(url, video, job_id)
+    finish = {"upload_phase": "finish", "video_id": video_id}
+    answer = _graph("POST", f"{page}/video_stories", job_id, json=finish)
+    return SocialPost(
+        id=str(answer.get("post_id") or video_id), posted_at=now_utc(), live_at=now_utc()
+    )
+
+
+def post_comment(object_id: str, text: str, job_id: str | None) -> str:
+    """A comment from the account itself, under an Instagram Reel or a Facebook video."""
+    return str(_graph("POST", f"{object_id}/comments", job_id, params={"message": text})["id"])
+
+
+def instagram_insights(media_id: str, job_id: str | None = None) -> dict[str, float]:
+    """A Reel's views, reach, saves, shares and average watch time in milliseconds."""
+    answer = _graph("GET", f"{media_id}/insights", job_id, params={"metric": ",".join(IG_METRICS)})
+    found: dict[str, float] = {}
+    for item in answer.get("data", []):
+        values = item.get("values") or [item.get("total_value") or {}]
+        value = values[0].get("value") if values else None
+        if isinstance(value, int | float):
+            found[item.get("name", "")] = float(value)
+    return found
+
+
+def _publish_instagram(video: Path, fields: dict, job_id: str | None, sleep: Any) -> str:
+    """Upload a video to a new container, wait until Instagram has processed it, publish it."""
     account = env("META_IG_USER_ID")
     container = _graph(
-        "POST",
-        f"{account}/media",
-        job_id,
-        json={
-            "media_type": "REELS",
-            "upload_type": "resumable",
-            "caption": text,
-            "share_to_feed": feed,
-        },
+        "POST", f"{account}/media", job_id, json={**fields, "upload_type": "resumable"}
     )["id"]
     url = f"{RUPLOAD}/ig-api-upload/{VERSION}/{container}"
     refused: ProviderError | None = None
@@ -171,11 +247,9 @@ def post_instagram(
         raise ProviderError(f"Instagram couldn't process the video: {status.get('status')}")
     if code != "FINISHED":
         raise refused or ProviderError("Instagram took too long to process the video")
-    media = _graph("POST", f"{account}/media_publish", job_id, json={"creation_id": container})[
-        "id"
-    ]
-    link = _graph("GET", media, job_id, params={"fields": "permalink"}).get("permalink", "")
-    return SocialPost(id=str(media), url=link, posted_at=now_utc(), live_at=now_utc())
+    return str(
+        _graph("POST", f"{account}/media_publish", job_id, json={"creation_id": container})["id"]
+    )
 
 
 def delete_post(post_id: str, job_id: str | None) -> None:
@@ -192,6 +266,93 @@ def due(job: VideoJob, platform: Platform, now: datetime) -> bool:
     if when is None or now > when + GIVE_UP_AFTER:
         return False
     return platform == "facebook" or now >= when
+
+
+def story_due(job: VideoJob, platform: Platform, now: datetime) -> bool:
+    """The teaser goes up once the Reel is live, so the profile has the Reel it points to."""
+    reel, story = job.social.get(platform), job.social.get(f"{platform}_story")
+    if not (reel and reel.id and reel.live_at):
+        return False
+    if not reel.live_at <= now <= reel.live_at + STORY_WINDOW:
+        return False
+    return not (story and (story.id or story.attempts >= MAX_ATTEMPTS))
+
+
+def comment_due(job: VideoJob, platform: Platform, now: datetime) -> bool:
+    post = job.social.get(platform)
+    if not (job.metadata and job.metadata.comment and post and post.id and post.live_at):
+        return False
+    if post.comment_id or post.comment_attempts >= MAX_ATTEMPTS:
+        return False
+    return post.live_at <= now <= post.live_at + GIVE_UP_AFTER
+
+
+def _share_story(
+    job: VideoJob, platform: Platform, config: Config, state: Any, bot: Any, locate: Any
+) -> bool:
+    key = f"{platform}_story"
+    story = job.social.setdefault(key, SocialPost())
+    try:
+        teaser = make_teaser(job, locate(job, config), config)
+        job.social[key] = (
+            post_facebook_story(teaser, job.id)
+            if platform == "facebook"
+            else post_instagram_story(teaser, job.id)
+        )
+    except AutopilotError as exc:
+        # A known refusal, like stories on an Instagram Creator account, isn't tried again.
+        story.attempts = MAX_ATTEMPTS if key in state.bot.told else story.attempts + 1
+        story.error = str(exc)[:300]
+        for_job(log, job.id).error("%s story failed: %s", platform, exc)
+        state.save_job(job)
+        if story.attempts >= MAX_ATTEMPTS:
+            hint = (
+                " Meta's docs say only Business accounts can post stories through the API, so a "
+                "Creator account can't. Switch the account type in Instagram's settings to turn "
+                "this on, or set share.stories to false."
+                if platform == "instagram"
+                else ""
+            )
+            tell_once(
+                state, bot, key, f"⚠️ Couldn't put the teaser in your {platform.title()} "
+                f"story: {story.error}.{hint} I'll keep trying with new videos, without telling "
+                "you again.",
+            )  # fmt: skip
+        return False
+    state.save_job(job)
+    solved(state, key)
+    if bot:
+        try:
+            bot.send_message(f"{'📘' if platform == 'facebook' else '📸'} Teaser in your "
+                             f"{platform.title()} story, pointing to the Reel")  # fmt: skip
+        except AutopilotError as exc:
+            for_job(log, job.id).warning("Could not send the notice: %s", exc)
+    return True
+
+
+def _comment(job: VideoJob, platform: Platform, state: Any, bot: Any) -> None:
+    assert job.metadata
+    post, key = job.social[platform], f"{platform}_comment"
+    try:
+        assert post.id
+        post.comment_id = post_comment(post.id, job.metadata.comment, job.id)
+    except AutopilotError as exc:
+        for_job(log, job.id).warning("%s comment failed: %s", platform, exc)
+        if lacks_permission(exc):
+            post.comment_attempts = MAX_ATTEMPTS
+            tell_once(
+                state, bot, f"{key}_permission", f"💬 To post a question under each "
+                f"{platform.title()} Reel, your Meta token needs the {NEEDS[key]} permission. "
+                f"{NEW_TOKEN}",
+            )  # fmt: skip
+        else:
+            post.comment_attempts += 1
+            if post.comment_attempts >= MAX_ATTEMPTS:
+                tell_once(state, bot, key, f"⚠️ Couldn't comment on {platform.title()}: {exc}")
+        state.save_job(job)
+        return
+    state.save_job(job)
+    solved(state, key, f"{key}_permission")
 
 
 def share_due(
@@ -238,6 +399,12 @@ def share_due(
                     bot.send_message(f"{icon} {when} on {platform.title()}\n{sent.url}")
                 except AutopilotError as exc:
                     logger.warning("Could not send the notice: %s", exc)
+        share = config.settings.share
+        for platform in names:
+            if share.stories and story_due(job, platform, now):
+                done += _share_story(job, platform, config, state, bot, locate)
+            if share.comments and comment_due(job, platform, now):
+                _comment(job, platform, state, bot)
     return done
 
 

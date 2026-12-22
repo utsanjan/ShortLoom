@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 from autopilot.config import VideoSettings, VisualStyle
 from autopilot.ink import grain
 
-TITLE_Y, STAMP_Y = 0.36, 0.74  # the middle of each, as a share of the height
+TITLE_Y, STAMP_Y, END_Y = 0.36, 0.74, 0.5  # the middle of each, as a share of the height
 TITLE_SIZE, STAMP_SIZE = 128, 104  # the largest letters. Small on purpose
 TITLE_WIDTH, STAMP_WIDTH = 0.72, 0.6  # share of the frame
 TILT = 2.5  # degrees a stamp is turned
@@ -120,12 +120,8 @@ def _place(block: Image.Image | None, dest: Path, center_y: float, video: VideoS
     return dest
 
 
-def title_card(
-    text: str, dest: Path, style: VisualStyle, font_path: Path, video: VideoSettings
-) -> Path:
-    """The opening hook: printed strips over the first picture. The last one is in color."""
-    if not text.strip():
-        return _place(None, dest, TITLE_Y, video)
+def _printed(text: str, style: VisualStyle, font_path: Path, video: VideoSettings) -> Image.Image:
+    """Printed strips, one a line. The last one is in color."""
     font, lines = _lines(text, font_path, TITLE_SIZE, video.width * TITLE_WIDTH, 4)
     last = len(lines) - 1
     strips = [
@@ -133,7 +129,29 @@ def title_card(
               BLACK if 0 < i == last else WHITE, seed=i)
         for i, line in enumerate(lines)
     ]  # fmt: skip
-    return _place(_stack(strips, round(font.size * 0.05)), dest, TITLE_Y, video)
+    return _stack(strips, round(font.size * 0.05))
+
+
+def title_card(
+    text: str, dest: Path, style: VisualStyle, font_path: Path, video: VideoSettings
+) -> Path:
+    """The opening hook: printed strips over the first picture."""
+    if not text.strip():
+        return _place(None, dest, TITLE_Y, video)
+    return _place(_printed(text, style, font_path, video), dest, TITLE_Y, video)
+
+
+def end_card(
+    text: str, dest: Path, style: VisualStyle, font_path: Path, video: VideoSettings
+) -> Path:
+    """A closing card: the same printed strips, in the middle of a black frame."""
+    block = _printed(text, style, font_path, video)
+    image = Image.new("RGB", (video.width, video.height), BLACK)
+    top = round(video.height * END_Y - block.height / 2)
+    image.paste(block, ((video.width - block.width) // 2, top), block)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    image.save(dest)
+    return dest
 
 
 def stamp_card(

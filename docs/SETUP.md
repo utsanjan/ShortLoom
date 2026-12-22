@@ -34,12 +34,10 @@ The voice and speech models (about 260 MB) download themselves on the first run.
 For the voice with feeling, which tells each story instead of reading every line with the same melody, also install:
 
 ```bash
-pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements-voice.txt
-pip install -q --no-deps chatterbox-light
+scripts/install_voice.sh
 ```
 
-Its model is about 3 GB, and it takes a few minutes a video. GitHub installs it by itself. Without it, the plain voice speaks.
+It installs PyTorch, then Chatterbox Turbo through a fork of chatterbox-light pinned to one commit, the same way GitHub does. To use a newer commit, change it in that script. Its model is about 3 GB, and it takes a few minutes a video. Without it, the plain voice speaks.
 
 To have the videos speak in your own voice, record 10 to 15 seconds of yourself telling a story the way you would in a video, in a quiet room, with no music. Then run:
 
@@ -99,13 +97,19 @@ You don't need YouTube's API audit. Until 2 November 2026, videos uploaded by un
 
 Each approved video can also go out as a Reel on your Facebook Page and on the Instagram account linked to it, at the same time as on YouTube. Facebook schedules it ahead; Instagram can't, so its Reel is posted at that time by the next review run. It's free, and needs an Instagram professional account (Business or Creator) linked to a Facebook Page. Meta can't post to a personal Facebook profile.
 
+Once a Reel is live, ShortLoom also:
+
+- **Puts a teaser in the story.** The first few scenes, cut before the answer, then a card: "Full story on my profile". A story posted through Meta's API can't link to the Reel, and a full copy would use up the views the Reel needs. Meta's docs say only Business accounts can post Instagram stories through the API, so with a Creator account only Facebook gets the teaser. The bot tells you once if Instagram refuses.
+- **Asks a question in the comments,** written with the title. YouTube gets it too, about five minutes after the video goes public. Nobody can pin a comment through the API, so pin it yourself if you like.
+- **Reads each Instagram Reel's numbers** for the weekly summary and the lessons for later scripts.
+
 1. On [Meta for Developers](https://developers.facebook.com/apps/), create an app of type **Business**, and add the products **Facebook Login for Business** and **Instagram**.
 2. Under **App settings → Basic**, copy the app ID and secret into `.env` as `META_APP_ID` and `META_APP_SECRET`. Fill in the privacy policy URL with this repo's [PRIVACY.md](../PRIVACY.md), then switch the app to **Live**. In development mode, Facebook posts are visible only to you.
-3. Open the [Graph API Explorer](https://developers.facebook.com/tools/explorer/), pick your app, and add the permissions `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish` and `business_management`. Click **Generate Access Token**, and tick your Page and Instagram account when asked. Put the token in `.env` as `META_USER_TOKEN`.
+3. Open the [Graph API Explorer](https://developers.facebook.com/tools/explorer/), pick your app, and add the permissions `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `pages_manage_engagement`, `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_insights` and `business_management`. The comments and Instagram numbers need the three `manage_engagement`, `manage_comments` and `manage_insights` ones; without them, everything else still works, and the bot tells you once what's missing. Click **Generate Access Token**, and tick your Page and Instagram account when asked. Put the token in `.env` as `META_USER_TOKEN`.
 4. Run `python scripts/get_meta_token.py`. It swaps that one-hour token for a Page token that doesn't expire, and saves `META_PAGE_ID`, `META_PAGE_TOKEN` and `META_IG_USER_ID` to `.env`.
 5. Run `python -m autopilot check`, and add those three to your GitHub secrets.
 
-You don't need Meta's app review for your own Page and account. To stop posting to one of them, set `share.instagram` or `share.facebook` to `false` in `config/settings.yaml`. If you change your Facebook password, run steps 3 and 4 again.
+You don't need Meta's app review for your own Page and account. To stop posting to one of them, set `share.instagram` or `share.facebook` to `false` in `config/settings.yaml`. If you change your Facebook password, or a token from before these permissions existed lacks one, run steps 3 and 4 again and update `META_PAGE_TOKEN` in your GitHub secrets.
 
 ## 5. Watermark
 
@@ -149,6 +153,8 @@ The repo can be public. Your channel settings, scripts, ideas, story choices, vo
 
 A private repo also works, but it only gets 2,000 free minutes a month, and making videos with the voice with feeling takes about half an hour a run. Change the schedule in `review.yml` to every two or three hours.
 
+Two more workflows check the code. **Check** runs the tests on every push. **Voice check** installs the voice with feeling and reads two lines with it, when the voice code changes and every Monday. It uses a stand-in voice, so your recording stays encrypted. If either one fails, GitHub emails you, and the next scheduled videos would likely fail the same way.
+
 If you used the pipeline on your computer first, its `state/` folder isn't shared with GitHub. Don't run both at once, because they would compete for the same Telegram messages.
 
 ## 9. Make taps work instantly
@@ -181,6 +187,9 @@ Your bot then answers each tap at once, shows "typing…" when you send a messag
 - **The review message says "Plain voice in this one":** the voice with feeling couldn't speak, or it garbled the script, so the plain voice read it. The message says which. If it failed, rerun **Produce videos**. If it keeps failing, check the "Install the voice with feeling" step in its log.
 - **The bot says "Your voice couldn't be made":** in your own voice, nothing else reads for you, so the video waits for the next run. If it keeps failing, check the "Install the voice with feeling" step in the log of **Produce videos**. `python -m autopilot voice-clip --off` lets the narrator read again.
 - **A video waits with "Your voice read only part of the script right":** your voice slurred some words twice in a row. Listen to it before you approve, or redo it.
+- **"Couldn't put the teaser in your Instagram story":** most likely your Instagram is a Creator account, which Meta's API doesn't let post stories. Switching it to Business in Instagram's settings turns it on, but Business accounts get a smaller music library for the posts you make yourself. Or set `share.stories` to `false`. Facebook's teaser isn't affected.
+- **"Your Meta token needs the ... permission":** comments or Instagram numbers need a permission your token wasn't given. Redo steps 3 and 4 of "Meta (optional)" in step 4, and update `META_PAGE_TOKEN` in your GitHub secrets.
+- **Check or Voice check failed:** open the run on GitHub's **Actions** tab. Voice check failing means the next videos in your own voice would fail too, so fix it, or turn on the narrator with `python -m autopilot voice-clip --off`.
 - **Posting to Meta fails:** the bot tells you after three tries, and your other accounts aren't affected. Run `python -m autopilot check`. If the Meta token stopped working, for example after a password change, redo steps 3 and 4 of "Meta (optional)" in step 4.
 
 ## 11. Where the stories come from, and the rules it follows
@@ -204,6 +213,7 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 | Calmer videos | `sound_effects` in `config/settings.yaml`. `voice_speed` sets the pace of the plain voice and of your own voice: the narrator with feeling keeps its own, about the same as 1.2 |
 | Your own voice | Copied by the AI: `python -m autopilot voice-clip <recording>` (step 1). Recorded for each video: `voice_mode: own` in `config/channel.yaml`, and the bot sends you each script to record as a voice note |
 | Instagram or Facebook off | `share.instagram` or `share.facebook` in `config/settings.yaml` |
+| Story teasers or comment questions off | `share.stories` or `share.comments` in `config/settings.yaml` |
 | AI models | the `llm` list in `config/settings.yaml`, tried in order |
 
 After changing `config/channel.yaml`, paste the whole file into the `CHANNEL_YAML` secret again, because GitHub reads its copy from there.

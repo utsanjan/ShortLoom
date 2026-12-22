@@ -196,6 +196,8 @@ class ShareSettings(Strict):
     facebook: bool = True
     # Off: Instagram Reels go to the Reels tab only, not the profile grid or followers' feeds.
     instagram_feed: bool = False
+    stories: bool = True  # a teaser in the story once the Reel is live, pointing to the Reel
+    comments: bool = True  # a question under each video, on every platform, once it's live
 
 
 class Settings(Strict):

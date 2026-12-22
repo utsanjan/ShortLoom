@@ -90,7 +90,7 @@ def test_renders_a_real_video(config, state, bot, monkeypatch):
     assert job.status == JobStatus.IN_REVIEW, job.error
     assert story.status == StoryStatus.USED and "Python docs" in job.metadata.description
     assert job.clips == ["coverr_test"] and job.illustrations == 1
-    assert "AI illustrations" in job.metadata.description
+    assert "AI" not in job.metadata.description
     folder = config.output_dir / job.id
     assert "Source: Python docs" in (folder / "captions.ass").read_text()
     assert [card.name for card in folder.glob("stamp_*.png")] == ["stamp_01.png"]

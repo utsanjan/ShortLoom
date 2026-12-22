@@ -19,8 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV = ROOT / ".env"
 GRAPH = "https://graph.facebook.com/v27.0"
 PERMISSIONS = (
-    "pages_show_list, pages_read_engagement, pages_manage_posts, "
-    "instagram_basic, instagram_content_publish, business_management"
+    "pages_show_list, pages_read_engagement, pages_manage_posts, pages_manage_engagement, "
+    "instagram_basic, instagram_content_publish, instagram_manage_comments, "
+    "instagram_manage_insights, business_management"
 )
 
 

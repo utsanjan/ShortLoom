@@ -5,11 +5,11 @@ from types import SimpleNamespace
 import pytest
 from googleapiclient.errors import HttpError
 
-from autopilot import uploader, youtube
-from autopilot.analytics import score, summary_text
+from autopilot import analytics, uploader, youtube
+from autopilot.analytics import biggest_drop, score, summary_text
 from autopilot.config import Schedule
-from autopilot.errors import ConfigError, QuotaExceeded
-from autopilot.models import JobStatus, YouTubeInfo, now_utc
+from autopilot.errors import ConfigError, ProviderError, QuotaExceeded
+from autopilot.models import JobStatus, SocialPost, YouTubeInfo, now_utc
 from autopilot.review_bot import Action, ReviewBot, parse_update
 from autopilot.schedule import next_free_slot
 from autopilot.state import State
@@ -522,3 +522,84 @@ def test_take_buttons_skip_the_opener():
     assert take_label(1, "I think that the bank knew") == "1. The bank knew"
     assert take_label(2, "In my view, nobody checked") == "2. Nobody checked"
     assert take_label(3, "Banks never learn") == "3. Banks never learn"
+
+
+def test_the_scene_that_lost_viewers_fastest_is_found():
+    cuts = [0, 2, 5, 8, 10]
+    # Everyone stays to 40% of the video, then a third leave by 50%, then it levels off.
+    curve = [(x / 100, 1.0 if x <= 40 else 0.67 if x <= 50 else 0.6) for x in range(1, 101)]
+    assert biggest_drop(curve, cuts) == (1, 33.0)  # scene 2, from 2 s to 5 s, lost 33 points
+    assert biggest_drop([], cuts) is None
+    assert biggest_drop([(x / 100, 1.0) for x in range(1, 101)], cuts) is None  # nobody left
+
+
+def test_instagram_and_drops_join_the_weekly_stats(make_job):
+    job = make_job(JobStatus.PUBLISHED, youtube=YouTubeInfo(video_id="v0"), cuts=[0, 10, 20, 30])
+    rows = {"v0": {"views": 1000, "averageViewPercentage": 60}}
+    instagram = {job.id: {"views": 1000, "ig_reels_avg_watch_time": 24000, "saved": 7}}
+    performance = score([job], rows, instagram, {job.id: (1, 22.0)})
+    video = performance.videos[0]
+    assert video.ig_watch_pct == 80 and video.ig_saves == 7  # 24 of 30 seconds
+    assert video.watched == 70 and video.score == 1400
+    text = summary_text(performance)
+    assert "Instagram 1,000 views, 80% watched" in text
+    assert "22% of viewers left in scene 2" in text
+
+
+def test_instagram_numbers_wait_for_the_permission(make_job, state, bot, monkeypatch):
+    job = make_job(JobStatus.PUBLISHED)
+    job.social["instagram"] = SocialPost(id="reel")
+
+    def refuse(media_id, job_id=None):
+        raise ProviderError('HTTP 403: {"error":{"message":"(#10) permission","code":10}}')
+
+    monkeypatch.setattr(analytics.meta, "instagram_insights", refuse)
+    for _ in range(2):
+        assert analytics.instagram_rows(state, bot, [job]) == {}
+    assert sum("instagram_manage_insights" in m for m in bot.messages) == 1
+
+
+@pytest.fixture
+def commenting(monkeypatch):
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+    posted = []
+
+    def post(video_id, text):
+        posted.append((video_id, text))
+        return f"comment-{video_id}"
+
+    monkeypatch.setattr(youtube, "post_comment", post)
+    return posted
+
+
+def test_the_question_goes_under_the_video_once_it_is_public(
+    make_job, config, state, bot, commenting
+):
+    info = YouTubeInfo(video_id="soon", publish_at=now_utc() - timedelta(minutes=2))
+    early = make_job(JobStatus.PUBLISHED, youtube=info)
+    info = YouTubeInfo(video_id="live", publish_at=now_utc() - timedelta(minutes=30))
+    job = make_job(JobStatus.PUBLISHED, youtube=info)
+    assert uploader.comment_due(config, state, bot) == 1
+    assert commenting == [("live", job.metadata.comment)]
+    assert state.job(job.id).youtube.comment_id == "comment-live"
+    assert not state.job(early.id).youtube.comment_id  # not public long enough yet
+    assert uploader.comment_due(config, state, bot) == 0  # once
+    config.settings.share.comments = False
+    later = now_utc() + timedelta(minutes=10)
+    assert uploader.comment_due(config, state, bot, later) == 0
+
+
+def test_a_failing_youtube_comment_is_told_once(make_job, config, state, bot, monkeypatch):
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+
+    def fail(video_id, text):
+        raise ProviderError("YouTube: commentsDisabled")
+
+    monkeypatch.setattr(youtube, "post_comment", fail)
+    for _ in range(2):
+        info = YouTubeInfo(video_id="v", publish_at=now_utc() - timedelta(minutes=30))
+        job = make_job(JobStatus.PUBLISHED, youtube=info)
+        for _ in range(uploader.COMMENT_TRIES + 1):
+            uploader.comment_due(config, state, bot)
+        assert state.job(job.id).youtube.comment_attempts == uploader.COMMENT_TRIES
+    assert sum("Couldn't comment on YouTube" in m for m in bot.messages) == 1

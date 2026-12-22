@@ -441,23 +441,44 @@ def _takes(job: VideoJob, config: Config, state: State) -> list[str]:
 
 
 def _lessons(state: State) -> str:
-    """How well past openings held viewers, so the next one can do better."""
+    """How well past openings held viewers, and where viewers left, so the next one does better."""
     jobs = {job.id: job for job in state.jobs if job.script}
-    seen = [v for v in state.performance.videos if v.views and v.job_id in jobs]
+    seen = [v for v in state.performance.videos if (v.views or v.ig_views) and v.job_id in jobs]
     if len(seen) < MIN_FOR_LESSONS:
         return ""
-    seen.sort(key=lambda v: -v.avg_view_pct)
+    seen.sort(key=lambda v: -v.watched)
 
     def line(video: VideoStats) -> str:
         script = jobs[video.job_id].script
         assert script
-        return f"{video.avg_view_pct:.0f}% watched: {_first_sentence(script.lines[0].text)}"
+        return f"{video.watched:.0f}% watched: {_first_sentence(script.lines[0].text)}"
 
-    return (
+    def drop(video: VideoStats) -> str:
+        script = jobs[video.job_id].script
+        assert script and video.drop_scene is not None
+        lines = script.lines[video.drop_scene].text
+        return f"{video.drop_pct:.0f}% of viewers left during: {lines}"
+
+    def has_drop(video: VideoStats) -> bool:
+        script = jobs[video.job_id].script
+        return (
+            script is not None
+            and video.drop_scene is not None
+            and (video.drop_scene < len(script.lines))
+        )
+
+    lost = sorted(filter(has_drop, seen), key=lambda v: -v.drop_pct)
+    text = (
         "How past videos on this channel did. Learn from what held viewers, but don't copy it.\n"
         f"Best openings:\n{bullets([line(v) for v in seen[:3]])}\n"
         f"Weakest openings:\n{bullets([line(v) for v in seen[-3:]])}"
     )
+    if lost:
+        text += (
+            "\nThe lines where the most viewers swiped away. Avoid what they have in common:\n"
+            + bullets([drop(v) for v in lost[:3]])
+        )
+    return text
 
 
 def write_script(

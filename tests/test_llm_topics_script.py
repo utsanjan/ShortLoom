@@ -305,6 +305,16 @@ def test_past_retention_reaches_the_prompt(config, state, make_job, llm, provide
     write_script(new, config, state, llm)
     assert "Best openings:\n- 90% watched: Opening 5.\n" in provider.prompts[0]
     assert "- 40% watched: Opening 0." in provider.prompts[0]
+    assert "swiped away" not in provider.prompts[0]  # no retention curves yet
+    videos[2].drop_scene, videos[2].drop_pct = 3, 31
+    videos[4].ig_views, videos[4].ig_watch_pct = 50, 70  # and 70% on Instagram
+    provider.prompts.clear()
+    write_script(new, config, state, llm)
+    prompt = provider.prompts[0]
+    assert "- 75% watched: Opening 4." in prompt  # YouTube and Instagram together
+    lines = make_job(JobStatus.PUBLISHED).script.lines
+    expected = f"in common:\n- 31% of viewers left during: {lines[3].text}"
+    assert expected in prompt
 
 
 def test_formats_and_styles_rotate(config, state, make_job):
@@ -322,11 +332,13 @@ def test_formats_and_styles_rotate(config, state, make_job):
     assert choose_format_and_style(config, state, exclude_format=formats[4])[0] != formats[4]
 
 
-def test_metadata_rules_and_disclosure(config, make_job, llm):
+def test_metadata_rules_and_credits(config, make_job, llm):
     bad = VideoMetadata(title="x" * 71, description="<b>", tags=["a"], hashtags=["#a b"])
-    assert len(metadata_problems(bad)) == 6
+    assert len(metadata_problems(bad)) == 8  # the missing comment counts twice
     meta = write_metadata(make_job(JobStatus.VOICED, clips=["coverr_1"]), config, llm)
-    assert "AI voice used. Videos by Coverr (coverr.co): https://coverr.co" in meta.description
+    assert "Videos by Coverr (coverr.co): https://coverr.co" in meta.description
+    assert "AI" not in meta.description  # credits only, no labels
+    assert meta.comment == "Would you have noticed both lists changing?"
     assert "Pixabay" not in meta.description
     other = write_metadata(make_job(JobStatus.VOICED, clips=["pixabay_1"]), config, llm)
     assert "Videos from Pixabay: https://pixabay.com" in other.description
@@ -343,3 +355,19 @@ def test_recent_drawings_reach_the_storyboard(config, state, make_job):
     write_script(job, config, state, LLMClient([provider]))
     board = next(p for p in provider.prompts if "The last videos already drew these" in p)
     assert "- a crow flying off with a bank note" in board
+
+
+@pytest.mark.parametrize(
+    "comment, problem",
+    [
+        ("Would you have noticed both lists changing?", None),
+        ("Would you notice?", "words"),
+        ("You would have noticed both lists changing.", "question"),
+        ("Would you subscribe after seeing both lists change?", "likes"),
+        ("Would @someone have noticed both lists changing?", "tag"),
+    ],
+)
+def test_the_comment_is_a_plain_question(comment, problem):
+    meta = VideoMetadata(**{**METADATA, "comment": comment})
+    problems = metadata_problems(meta)
+    assert (problem in " ".join(problems)) if problem else not problems

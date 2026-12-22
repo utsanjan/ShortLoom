@@ -1,4 +1,9 @@
-"""Weekly stats: score recent videos and send a summary."""
+"""Weekly stats: score recent videos and send a summary.
+
+YouTube gives views, watch time and each video's retention curve, which shows the scene where
+most viewers left. Instagram gives its own views and watch time. Both feed `_lessons` in
+`scriptwriter.py`, so the next scripts learn from them.
+"""
 
 from __future__ import annotations
 
@@ -6,11 +11,12 @@ import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from datetime import timedelta
+from itertools import pairwise
 from statistics import mean
 from typing import Any
 
-from autopilot import youtube
-from autopilot.errors import ProviderError
+from autopilot import meta, youtube
+from autopilot.errors import AutopilotError, ProviderError
 from autopilot.models import JobStatus, Performance, VideoJob, VideoStats, now_utc
 from autopilot.state import State
 from autopilot.telegram import Telegram
@@ -20,6 +26,7 @@ log = logging.getLogger(__name__)
 WINDOW_DAYS = 28
 METRICS = ["views", "averageViewPercentage", "likes", "subscribersGained"]
 MIN_FOR_ADVICE = 4
+MIN_FOR_CURVE = 100  # with fewer views, the retention curve is mostly noise
 
 
 def fetch_rows(video_ids: list[str]) -> dict[str, dict[str, float]]:
@@ -46,6 +53,97 @@ def fetch_rows(video_ids: list[str]) -> dict[str, dict[str, float]]:
     return {row[0]: dict(zip(METRICS, row[1:], strict=True)) for row in report.get("rows", [])}
 
 
+def fetch_curve(api: Any, video_id: str) -> list[tuple[float, float]]:
+    """(share of the video, share of viewers still watching) at 100 points along the video."""
+    from googleapiclient.errors import HttpError
+
+    today = now_utc().date()
+    try:
+        report = (
+            api.reports()
+            .query(
+                ids="channel==MINE",
+                startDate=(today - timedelta(days=WINDOW_DAYS)).isoformat(),
+                endDate=today.isoformat(),
+                metrics="audienceWatchRatio",
+                dimensions="elapsedVideoTimeRatio",
+                filters=f"video=={video_id}",
+            )
+            .execute(num_retries=3)
+        )
+    except HttpError as exc:
+        raise ProviderError(f"YouTube Analytics: {exc.reason}") from exc
+    return sorted((float(row[0]), float(row[1])) for row in report.get("rows", []))
+
+
+def _watching(curve: list[tuple[float, float]], at: float) -> float:
+    if at <= curve[0][0]:
+        return curve[0][1]
+    for (x0, y0), (x1, y1) in pairwise(curve):
+        if at <= x1:
+            return y0 + (y1 - y0) * (at - x0) / ((x1 - x0) or 1)
+    return curve[-1][1]
+
+
+def biggest_drop(curve: list[tuple[float, float]], cuts: list[float]) -> tuple[int, float] | None:
+    """The scene that lost viewers fastest, and the share of viewers it lost, in percent.
+
+    The opening is left out: `_lessons` already compares openings, and every Short loses most
+    people in its first second.
+    """
+    if not curve or len(cuts) < 3 or cuts[-1] <= 0:
+        return None
+    total, best = cuts[-1], None
+    for index, (start, end) in enumerate(pairwise(cuts)):
+        if index == 0:
+            continue
+        lost = _watching(curve, start / total) - _watching(curve, end / total)
+        rate = lost / max(end - start, 0.5)
+        if lost > 0 and (best is None or rate > best[2]):
+            best = (index, lost, rate)
+    return (best[0], round(best[1] * 100, 1)) if best else None
+
+
+def drops(jobs: Iterable[VideoJob], rows: dict[str, dict[str, float]]) -> dict[str, tuple]:
+    """Where each video with enough views lost the most viewers, by job id."""
+    found: dict[str, tuple] = {}
+    api = None
+    for job in jobs:
+        video_id = job.youtube.video_id or ""
+        if rows.get(video_id, {}).get("views", 0) < MIN_FOR_CURVE or len(job.cuts) < 3:
+            continue
+        try:
+            api = api or youtube.analytics_api()
+            if drop := biggest_drop(fetch_curve(api, video_id), job.cuts):
+                found[job.id] = drop
+        except AutopilotError as exc:
+            log.warning("No retention curve for %s: %s", video_id, exc)
+    return found
+
+
+def instagram_rows(state: State, bot: Any, jobs: Iterable[VideoJob]) -> dict[str, dict[str, float]]:
+    """Instagram's numbers for each Reel, by job id."""
+    found: dict[str, dict[str, float]] = {}
+    for job in jobs:
+        reel = job.social.get("instagram")
+        if not (reel and reel.id):
+            continue
+        try:
+            found[job.id] = meta.instagram_insights(reel.id, job.id)
+        except AutopilotError as exc:
+            if meta.lacks_permission(exc):
+                meta.tell_once(
+                    state, bot, "instagram_insights_permission", "📊 To learn from Instagram "
+                    f"too, your Meta token needs the {meta.NEEDS['instagram_insights']} "
+                    f"permission. {meta.NEW_TOKEN}",
+                )  # fmt: skip
+                return {}
+            log.warning("No Instagram numbers for %s: %s", reel.id, exc)
+    if found:
+        meta.solved(state, "instagram_insights_permission")
+    return found
+
+
 def recent_jobs(state: State) -> list[VideoJob]:
     cutoff = now_utc() - timedelta(days=WINDOW_DAYS)
     return [
@@ -64,10 +162,19 @@ def _averages(videos: list[VideoStats], key: Callable[[VideoStats], str]) -> dic
     return {name: round(mean(scores), 1) for name, scores in ranked}
 
 
-def score(jobs: Iterable[VideoJob], rows: dict[str, dict[str, float]]) -> Performance:
+def score(
+    jobs: Iterable[VideoJob],
+    rows: dict[str, dict[str, float]],
+    instagram: dict[str, dict[str, float]] | None = None,
+    drops: dict[str, tuple] | None = None,
+) -> Performance:
     videos = []
     for job in jobs:
         row = rows.get(job.youtube.video_id or "", {})
+        ig = (instagram or {}).get(job.id, {})
+        seconds = job.cuts[-1] if job.cuts else 0
+        watch_ms = ig.get("ig_reels_avg_watch_time", 0)
+        drop_scene, drop_pct = (drops or {}).get(job.id, (None, 0))
         videos.append(
             VideoStats(
                 job_id=job.id,
@@ -79,6 +186,14 @@ def score(jobs: Iterable[VideoJob], rows: dict[str, dict[str, float]]) -> Perfor
                 avg_view_pct=round(row.get("averageViewPercentage", 0), 1),
                 likes=int(row.get("likes", 0)),
                 subs_gained=int(row.get("subscribersGained", 0)),
+                seconds=seconds,
+                drop_scene=drop_scene,
+                drop_pct=drop_pct,
+                ig_views=int(ig.get("views", 0)),
+                ig_reach=int(ig.get("reach", 0)),
+                ig_saves=int(ig.get("saved", 0)),
+                ig_shares=int(ig.get("shares", 0)),
+                ig_watch_pct=round(watch_ms / 10 / seconds, 1) if seconds else 0,
             )
         )
     videos.sort(key=lambda v: v.score, reverse=True)
@@ -94,9 +209,8 @@ def suggestion(performance: Performance) -> str:
     videos, formats = performance.videos, list(performance.by_format.items())
     if len(videos) < MIN_FOR_ADVICE:
         return "Too few videos to compare yet. Keep publishing."
-    retention = (
-        mean(v.avg_view_pct for v in videos if v.views) if any(v.views for v in videos) else 0
-    )
+    watched = [v.watched for v in videos if v.views or v.ig_views]
+    retention = mean(watched) if watched else 0
     if retention < 60:
         return f"Viewers watch {retention:.0f}% on average. Try tighter hooks and shorter scripts."
     if len(formats) > 1 and formats[0][1] > 2 * max(formats[-1][1], 1):
@@ -108,13 +222,22 @@ def suggestion(performance: Performance) -> str:
 
 def summary_text(performance: Performance) -> str:
     def line(video: VideoStats) -> str:
-        return f"• {video.title}: {video.views:,} views, {video.avg_view_pct:.0f}% watched"
+        text = f"• {video.title}: {video.views:,} views, {video.avg_view_pct:.0f}% watched"
+        if video.ig_views:
+            text += f"; Instagram {video.ig_views:,} views, {video.ig_watch_pct:.0f}% watched"
+        return text
 
     videos = performance.videos
     parts = [f"📊 Last {WINDOW_DAYS} days: {len(videos)} videos", "\nTop"]
     parts += [line(video) for video in videos[:3]]
     if bottom := videos[3:][-3:]:
         parts += ["\nBottom", *(line(video) for video in bottom)]
+    if dropped := [v for v in videos if v.drop_scene is not None]:
+        worst = max(dropped, key=lambda v: v.drop_pct)
+        parts.append(
+            f"\nBiggest drop: {worst.drop_pct:.0f}% of viewers left in scene "
+            f"{(worst.drop_scene or 0) + 1} of “{worst.title}”"
+        )
     parts.append(f"\nBest format: {next(iter(performance.by_format), 'none yet')}")
     parts.append(f"Suggestion: {suggestion(performance)}")
     return "\n".join(parts)
@@ -127,7 +250,7 @@ def run_analytics(state: State, bot: Telegram) -> Performance | None:
         bot.send_message(f"📊 No tracked uploads in the last {WINDOW_DAYS} days.")
         return None
     rows = fetch_rows([job.youtube.video_id for job in jobs if job.youtube.video_id])
-    state.performance = score(jobs, rows)
+    state.performance = score(jobs, rows, instagram_rows(state, bot, jobs), drops(jobs, rows))
     state.save_performance()
     bot.send_message(summary_text(state.performance))
     return state.performance

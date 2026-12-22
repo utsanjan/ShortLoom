@@ -155,6 +155,40 @@ def _send_for_manual_upload(
     bot.send_message(", ".join(job.metadata.tags))
 
 
+COMMENT_AFTER = timedelta(minutes=5)  # YouTube takes a moment to make a scheduled video public
+COMMENT_TRIES = 3
+
+
+def comment_due(config: Config, state: State, bot: Telegram, now: datetime | None = None) -> int:
+    """Post the question under each video that went public on YouTube. Returns how many."""
+    now = now or now_utc()
+    if upload_mode() != "api" or not config.settings.share.comments or state.bot.paused:
+        return 0
+    done = 0
+    for job in state.with_status(JobStatus.PUBLISHED):
+        info = job.youtube
+        if not (info.video_id and info.publish_at and job.metadata and job.metadata.comment):
+            continue
+        if info.comment_id or info.comment_attempts >= COMMENT_TRIES:
+            continue
+        if not info.publish_at + COMMENT_AFTER <= now <= info.publish_at + timedelta(days=2):
+            continue
+        try:
+            info.comment_id = youtube.post_comment(info.video_id, job.metadata.comment)
+        except AutopilotError as exc:
+            for_job(log, job.id).warning("YouTube comment failed: %s", exc)
+            info.comment_attempts += 1
+            state.save_job(job)
+            if info.comment_attempts >= COMMENT_TRIES:
+                text = f"⚠️ Couldn't comment on YouTube: {exc}"
+                meta.tell_once(state, bot, "youtube_comment", text)
+            continue
+        state.save_job(job)
+        meta.solved(state, "youtube_comment")
+        done += 1
+    return done
+
+
 def mark_published(state: State, now: datetime) -> None:
     for job in state.with_status(JobStatus.UPLOADED):
         if job.youtube.publish_at and job.youtube.publish_at <= now:

@@ -1,0 +1,48 @@
+name: Voice check
+
+# Installs the voice with feeling as produce.yml does, and reads two lines with it. Your own
+# voice has no stand-in, so if this fails, the next videos would fail too. A model or package can
+# also disappear without a change here, so it runs every week as well.
+on:
+  push:
+    branches: [main]
+    paths:
+      - src/autopilot/voice/**
+      - src/autopilot/transcribe.py
+      - requirements.txt
+      - requirements-voice.txt
+      - scripts/install_voice.sh
+      - tests/test_voice_e2e.py
+      - .github/workflows/voice-check.yml
+  schedule:
+    - cron: "17 3 * * 1" # Mondays, 08:47 IST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            requirements-voice.txt
+      - run: pip install -q -r requirements-dev.txt && pip install -q --no-deps -e .
+      - run: scripts/install_voice.sh
+      # Only reads the models produce.yml saved. Saving a partial copy here, under the same key,
+      # would stop produce.yml from ever saving a full one.
+      - uses: actions/cache/restore@v6
+        with:
+          path: cache/models
+          key: models-kokoro-v1.0-int8-chatterbox-turbo-749d1c1-${{ hashFiles('config/settings.yaml') }}
+          restore-keys: models-kokoro-v1.0-int8-
+      # A stand-in voice made by Kokoro: your recording stays encrypted, out of this public run.
+      - run: pytest -m e2e tests/test_voice_e2e.py -q

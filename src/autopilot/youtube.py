@@ -12,7 +12,8 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
-# Lets 🗑 Cancel delete a scheduled upload. Older sign-ins lack it, so it's asked for only then.
+# Lets 🗑 Cancel delete a scheduled upload, and lets ShortLoom comment. Older sign-ins lack it, so
+# it's asked for only then.
 DELETE_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 SIGN_IN_SCOPES = [*SCOPES, DELETE_SCOPE]
 
@@ -68,6 +69,25 @@ def delete_video(video_id: str) -> None:
     except HttpError as exc:
         if exc.resp.status != 404:
             raise ProviderError(f"YouTube: {exc.reason}") from exc
+
+
+def post_comment(video_id: str, text: str) -> str:
+    """A comment from the channel itself, under one of its videos."""
+    from googleapiclient.errors import HttpError
+
+    try:
+        api = _client("youtube", "v3", [DELETE_SCOPE])
+    except ProviderError as exc:
+        raise ProviderError(
+            "your YouTube sign-in can't comment yet. Run scripts/get_youtube_token.py again and "
+            "save the new YOUTUBE_REFRESH_TOKEN"
+        ) from exc
+    comment = {"snippet": {"textOriginal": text}}
+    body = {"snippet": {"videoId": video_id, "topLevelComment": comment}}
+    try:
+        return api.commentThreads().insert(part="snippet", body=body).execute()["id"]
+    except HttpError as exc:
+        raise ProviderError(f"YouTube: {exc.reason}") from exc
 
 
 def check() -> str:

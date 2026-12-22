@@ -1,8 +1,9 @@
 # The AI voice with feeling, Chatterbox Turbo (MIT). Only the workflow that makes videos installs
 # it, so the review bot stays quick. After requirements.txt:
 #   pip install torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-#   pip install -r requirements-voice.txt && pip install --no-deps chatterbox-light
-# --no-deps leaves out its web demo and its Chinese, Japanese and Russian text tools.
+#   scripts/install_voice.sh
+# It installs torch, these, then the owner's fork of chatterbox-light at one commit, with --no-deps,
+# which leaves out its web demo and its Chinese, Japanese and Russian text tools.
 # Without these, Kokoro speaks as before.
 transformers==5.2.0
 diffusers==0.29.0

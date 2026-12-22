@@ -110,16 +110,19 @@ class VideoMetadata(BaseModel):
     description: str
     tags: list[str]
     hashtags: list[str]
+    comment: str = ""  # a question posted under the video once it's live
 
 
 class YouTubeInfo(BaseModel):
     video_id: str | None = None
     publish_at: datetime | None = None
     uploaded_at: datetime | None = None
+    comment_id: str | None = None
+    comment_attempts: int = 0
 
 
 class SocialPost(BaseModel):
-    """A Reel on Instagram or Facebook."""
+    """A Reel on Instagram or Facebook, or the teaser in its story."""
 
     id: str | None = None
     url: str = ""
@@ -127,6 +130,8 @@ class SocialPost(BaseModel):
     live_at: datetime | None = None
     attempts: int = 0
     error: str | None = None
+    comment_id: str | None = None
+    comment_attempts: int = 0
 
 
 class VideoJob(BaseModel):
@@ -223,6 +228,7 @@ class BotState(BaseModel):
     produce_requested: bool = False
     uploads_blocked_until: datetime | None = None
     nudged_at: datetime | None = None  # when I was last reminded that nothing is lined up
+    told: list[str] = []  # problems I was already told about, so I hear each only once
     music: list[MusicTrack] = []
 
     @property
@@ -245,10 +251,27 @@ class VideoStats(BaseModel):
     avg_view_pct: float = 0
     likes: int = 0
     subs_gained: int = 0
+    seconds: float = 0  # how long the video is
+    # Where the most viewers left, after the opening: the scene's index, and the share who left.
+    drop_scene: int | None = None
+    drop_pct: float = 0
+    ig_views: int = 0
+    ig_reach: int = 0
+    ig_saves: int = 0
+    ig_shares: int = 0
+    ig_watch_pct: float = 0  # average watch time as a share of the video
+
+    @property
+    def watched(self) -> float:
+        """How much of the video people watched, on YouTube and Instagram together."""
+        views = self.views + self.ig_views
+        if not views:
+            return 0
+        return (self.views * self.avg_view_pct + self.ig_views * self.ig_watch_pct) / views
 
     @property
     def score(self) -> float:
-        return self.views * self.avg_view_pct / 100
+        return (self.views * self.avg_view_pct + self.ig_views * self.ig_watch_pct) / 100
 
 
 class Performance(BaseModel):

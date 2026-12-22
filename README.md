@@ -27,7 +27,9 @@ ShortLoom finds true stories, turns each one into a short vertical video with na
 - **Writes a script it can stand behind.** It checks every sentence against the source, and tells you anything it couldn't confirm.
 - **Makes the whole video.** Voice, captions, ink drawings, stock footage, animated numbers and quotes, music and sound effects, all in one recognizable look, with your logo in the corner.
 - **Posts at the right time.** Each approved video goes live at your publish time, on every account you connected.
-- **Gets better as you go.** Once your videos have views, it learns which openings kept people watching.
+- **Starts the conversation.** Once a video is live, it asks viewers a question in the comments, on every platform.
+- **Brings followers to each new Reel.** A teaser goes to your Instagram and Facebook story: the opening scenes, then a card that sends people to your profile for the rest.
+- **Gets better as you go.** Once your videos have views, it learns which openings kept people watching and which lines made them swipe away, on YouTube and Instagram.
 
 ## 📅 A day with ShortLoom
 
@@ -112,7 +114,7 @@ ShortLoom retells facts, never copies wording, and names its source in every vid
 
 ShortLoom is under the [MIT License](LICENSE).
 
-These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, the Kokoro-82M voice model is under Apache 2.0, and the Chatterbox Turbo voice model is under the MIT License. Chatterbox marks everything it says with an inaudible watermark, so the voice can be recognized as AI. Your channel settings, scripts, voice recording, and unpublished videos are encrypted, even though the code is public. The [privacy policy](PRIVACY.md) explains what ShortLoom can access on the accounts you connect, and where that data goes.
+These parts have their own licenses: the fonts in `assets/fonts` (Anton and Poppins) are under the SIL Open Font License, the Kokoro-82M voice model is under Apache 2.0, and the Chatterbox Turbo voice model is under the MIT License. Your channel settings, scripts, voice recording, and unpublished videos are encrypted, even though the code is public. The [privacy policy](PRIVACY.md) explains what ShortLoom can access on the accounts you connect, and where that data goes.
 
 Music: tracks by [Kevin MacLeod](https://incompetech.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), credited in each video's description.
 

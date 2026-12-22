@@ -62,6 +62,7 @@ METADATA = {
     "description": "b = a doesn't copy a list.\nHere is the fix.",
     "tags": [f"python tag {n}" for n in range(9)],
     "hashtags": ["#shorts", "#python", "#coding"],
+    "comment": "Would you have noticed both lists changing?",
 }
 TOPIC_TITLES = [
     "Why list copies share data", "The mutable default argument trap", "How zip stops early",

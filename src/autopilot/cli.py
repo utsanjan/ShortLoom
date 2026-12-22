@@ -20,7 +20,7 @@ from autopilot.review_bot import ReviewBot, explain, nudge
 from autopilot.state import State
 from autopilot.stories import Scout, card_text, collect
 from autopilot.telegram import Telegram
-from autopilot.uploader import locate_video, upload_due
+from autopilot.uploader import comment_due, locate_video, upload_due
 from autopilot.utils.ffmpeg import find_ffmpeg, run_ffmpeg
 from autopilot.utils.logging import in_public_ci, redact, setup_logging
 from autopilot.voice.chatterbox_tts import ChatterboxVoice
@@ -324,6 +324,7 @@ def cmd_upload_due(args: argparse.Namespace) -> int:
     if not args.dry_run:
         shared = meta.share_due(config, state, bot, locate_video)
         print(f"Made {shared} Instagram and Facebook posts.")
+        print(f"Posted {comment_due(config, state, bot)} comments on YouTube.")
     return 0
 
 
