@@ -40,7 +40,7 @@ jobs:
         run: |
           pip install -q torch==2.6.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cpu
           pip install -q -r requirements-voice.txt
-          pip install -q --no-deps chatterbox-light
+          pip install -q --no-deps "chatterbox-light @ git+https://github.com/DynaSage/Chatterbox-Light.git@b8cac2a17aed2da89a025f32c668bb6050574b67"
       # A new key when the models change: a cache found under its exact key is never saved again.
       - uses: actions/cache@v6
         with:
