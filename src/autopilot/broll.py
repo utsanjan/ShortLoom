@@ -47,7 +47,9 @@ TOP = 1.25  # the highest threshold of a screen. Above 1, so it can hold back so
 MIN_SIDE = 700  # smaller clips look blurry when they fill the frame. Some 720p files have 719
 FULL_SIDE = 1060  # the same for 1080p. Anything larger is only a slower download
 SEARCH_CACHE_SECONDS = 24 * 3600  # Pixabay's API rules ask for this
-PROVIDERS = {"coverr": "COVERR_API_KEY", "pixabay": "PIXABAY_API_KEY"}  # in search order
+# Both are searched for every scene and the more relevant clip wins. Coverr wins a tie, since its
+# clips are hand-picked. Its library is small, so its first result often only shares a tag.
+PROVIDERS = {"coverr": "COVERR_API_KEY", "pixabay": "PIXABAY_API_KEY"}
 SMALL_WORDS = {"a", "an", "and", "at", "for", "in", "of", "on", "the", "to", "with"}
 
 
@@ -58,6 +60,7 @@ class Clip:
     width: int
     height: int
     duration: float
+    match: float = 1.0  # the share of the search words that describe it
 
     @property
     def portrait(self) -> bool:
@@ -68,16 +71,33 @@ class SimplerQueries(BaseModel):
     queries: list[str]
 
 
-def parse_coverr(data: dict) -> list[Clip]:
+def relevance(query: str, description: str) -> float:
+    """The share of the search words found in what describes a clip."""
+    wanted = _words(query)
+    return len(wanted & _words(description)) / len(wanted) if wanted else 0.0
+
+
+def relevant(match: float) -> bool:
+    return 3 * match >= 2 - 1e-9  # at least two thirds of the search words
+
+
+def parse_coverr(data: dict, query: str) -> list[Clip]:
+    """Clips whose title and description hold two thirds of the search words. Not their tags:
+    Coverr tags a food delivery with "police" because a police car is parked behind it."""
     clips = []
     for hit in data.get("hits", []):
+        match = relevance(query, f"{hit.get('title') or ''} {hit.get('description') or ''}")
+        if not relevant(match):
+            continue
         url = (hit.get("urls") or {}).get("mp4_download")
         width, height = hit.get("max_width") or 0, hit.get("max_height") or 0
         # Free keys get premium clips with a watermark. AI clips could pass for real events.
         if hit.get("is_premium") or hit.get("is_ai_generated"):
             continue
         if url and min(width, height) >= MIN_SIDE:
-            clips.append(Clip(f"coverr_{hit['id']}", url, width, height, float(hit["duration"])))
+            clips.append(
+                Clip(f"coverr_{hit['id']}", url, width, height, float(hit["duration"]), match)
+            )
     return clips
 
 
@@ -96,7 +116,7 @@ def search_coverr(query: str, portrait: bool, job_id: str | None = None) -> list
             "filter": f"{wanted},is_vertical:true" if portrait else wanted,
         },
     )
-    return parse_coverr(response.json())
+    return parse_coverr(response.json(), query)
 
 
 def _words(text: str) -> set[str]:
@@ -109,12 +129,12 @@ def parse_pixabay(data: dict, query: str) -> list[Clip]:
 
     Pixabay fills up its results with loose matches, such as a bedroom for "server room".
     """
-    wanted = _words(query)
     clips = []
     for hit in data.get("hits", []):
         if hit.get("isAiGenerated") or hit.get("isLowQuality"):
             continue
-        if 3 * len(wanted & _words(hit.get("tags", ""))) < 2 * len(wanted):
+        match = relevance(query, hit.get("tags", ""))
+        if not relevant(match):
             continue
         files = [f for f in hit["videos"].values() if f.get("url")]
         files.sort(key=lambda f: min(f["width"], f["height"]))
@@ -126,7 +146,7 @@ def parse_pixabay(data: dict, query: str) -> list[Clip]:
         clips.append(
             Clip(
                 f"pixabay_{hit['id']}", best["url"], best["width"], best["height"],
-                float(hit["duration"]),
+                float(hit["duration"]), match,
             )
         )  # fmt: skip
     return clips
@@ -160,10 +180,9 @@ def search_pixabay(query: str, cache_dir: Path, job_id: str | None = None) -> li
 def choose_clip(
     clips: list[Clip], seconds: float, avoid: set[str], min_seconds: float, portrait: bool
 ) -> Clip | None:
-    """First suitable result, since providers sort by relevance. Portrait clips go first."""
+    """The most relevant suitable clip; then portrait ones, then the provider's own order."""
     usable = [c for c in clips if c.id not in avoid and c.duration >= max(seconds, min_seconds)]
-    if portrait:
-        usable.sort(key=lambda c: not c.portrait)
+    usable.sort(key=lambda c: (-round(c.match, 3), portrait and not c.portrait))
     return usable[0] if usable else None
 
 
@@ -175,7 +194,7 @@ def find_clip(
     config: Config,
     job_id: str | None = None,
 ) -> Clip | None:
-    """Vertical clips first, if preferred, then any shape."""
+    """The most relevant clip from one provider, vertical ones first if preferred."""
     settings = config.settings.broll
     prefer = settings.prefer_portrait
     if provider == "pixabay":
@@ -355,21 +374,24 @@ def gather_shots(
     chosen: dict[int, Clip] = {}
 
     def search(queries: Iterable[tuple[int, str]]) -> None:
-        """Each provider gets the scenes that the one before it had nothing for."""
-        queries = list(queries)
-        for provider in list(providers):
-            for index, query in queries:
-                if index in chosen:
-                    continue
+        """Every provider is asked for each scene, and the most relevant clip wins."""
+        for index, query in queries:
+            if index in chosen:
+                continue
+            found = []
+            for provider in list(providers):
                 try:
                     clip = find_clip(query, durations[index], avoid, provider, config, job.id)
                 except AutopilotError as exc:  # perhaps its limit is used up, so don't keep asking
                     logger.warning("Footage search stopped: %s", exc)
                     providers.remove(provider)
-                    break
+                    continue
                 if clip:
-                    chosen[index] = clip
-                    avoid.add(clip.id)
+                    found.append(clip)
+            if found:
+                best = max(found, key=lambda clip: clip.match)  # the first wins a tie
+                chosen[index] = best
+                avoid.add(best.id)
 
     pictures: dict[int, Path] = {}
 

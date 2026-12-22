@@ -140,6 +140,7 @@ def coverr_hit(id="a", **changes):
     hit = {
         "id": id, "max_width": 1080, "max_height": 1920, "duration": 9.5,
         "is_premium": False, "is_ai_generated": False, "urls": {"mp4_download": f"https://c/{id}"},
+        "title": "A laptop on a desk", "description": "Close-up shot of a laptop.",
     }  # fmt: skip
     return hit | changes
 
@@ -152,7 +153,38 @@ def test_coverr_results_skip_watermarked_ai_and_tiny_clips():
         coverr_hit("no_url", urls=None),
         coverr_hit("good"),
     ]
-    assert parse_coverr({"hits": hits}) == [Clip("coverr_good", "https://c/good", 1080, 1920, 9.5)]
+    assert parse_coverr({"hits": hits}, "laptop") == [
+        Clip("coverr_good", "https://c/good", 1080, 1920, 9.5)
+    ]
+
+
+def test_coverr_clips_must_show_what_was_searched():
+    delivery = coverr_hit("delivery", title="Bicycle food delivery", tags=["police car"],
+                          description="Food delivery, a police car behind.")  # fmt: skip
+    sign = coverr_hit("sign", title="'Year end sale' Sign", tags=["money"], description="")
+    cash = coverr_hit("cash", title="Dollar bills on a table", description="Stacks of money.")
+    assert parse_coverr({"hits": [delivery]}, "police officer") == []  # only one word of two
+    assert [c.id for c in parse_coverr({"hits": [sign, cash]}, "money")] == ["coverr_cash"]
+
+
+def test_the_more_relevant_provider_wins(studio, make_job, monkeypatch):
+    monkeypatch.setenv("PIXABAY_API_KEY", "key-two")
+    monkeypatch.setattr(broll, "enabled", lambda: False)
+
+    def find(query, seconds, avoid, provider, *args):
+        match = 0.7 if provider == "coverr" else 1.0
+        return Clip(f"{provider}_{len(avoid)}_{provider}", "u", 1920, 1080, 9, match)
+
+    monkeypatch.setattr(broll, "find_clip", find)
+    job = make_job(JobStatus.VOICED)
+    studio.shoot(job)
+    assert {c.split("_")[0] for c in job.clips} == {"pixabay"}
+
+
+def test_most_relevant_clip_first():
+    loose = Clip("p_1", "", 1080, 1920, 20, 0.67)
+    close = Clip("p_2", "", 1920, 1080, 20, 1.0)
+    assert choose_clip([loose, close], 5, set(), 3, True) == close  # even though it's wide
 
 
 def test_footage_search_tries_vertical_then_any_shape(config, monkeypatch):
@@ -255,15 +287,15 @@ def test_pixabay_gets_what_coverr_missed_even_after_coverr_fails(studio, make_jo
 
     def find(query, seconds, avoid, provider, *args):
         asked.append(provider)
-        if provider == "coverr" and len(asked) == 2:
+        if provider == "coverr" and asked.count("coverr") == 2:
             raise ProviderError("HTTP 429")
         return Clip(f"{provider}_{len(asked)}", "u", 1920, 1080, 9)
 
     monkeypatch.setattr(broll, "find_clip", find)
     job = make_job(JobStatus.VOICED)
     assert studio.shoot(job) == ["clip", "lines"] * 3
-    assert asked == ["coverr"] * 2 + ["pixabay"] * 2
-    assert [c.split("_")[0] for c in job.clips] == ["coverr", "pixabay", "pixabay"]
+    assert asked == ["coverr", "pixabay", "coverr", "pixabay", "pixabay"]  # both, every scene
+    assert [c.split("_")[0] for c in job.clips] == ["coverr", "pixabay", "pixabay"]  # tie: Coverr
 
 
 def test_neighboring_scenes_look_different():
