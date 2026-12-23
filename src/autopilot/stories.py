@@ -229,6 +229,7 @@ class StoryPick(BaseModel):
     headline: str = Field(min_length=8, max_length=140)
     interest: int = Field(ge=0, le=10)
     why: str
+    fits: list[str] = []  # formats with only_for that suit it
 
 
 class StoryPicks(BaseModel):
@@ -395,6 +396,7 @@ class Scout:
         if not items:
             return []
         channel = self.config.channel.channel
+        special = {f.id: f.only_for for f in self.config.channel.formats if f.only_for}
         now = now_utc()
 
         def line(number: int, item: StoryItem) -> str:
@@ -409,6 +411,11 @@ class Scout:
             wrong = [i for pick in answer.stories for i in pick.ids if i not in valid]
             return [f"there are no entries numbered {wrong}"] if wrong else []
 
+        favor = channel.favor and (
+            f" Add one point for {channel.favor}: they matter most to these viewers."
+        )
+        listed = "".join(f"\n  - {name}: {suits}" for name, suits in special.items())
+        fits = listed and f"\n- fits: the ids of the formats below that suit it, or []:{listed}"
         answer = self.llm.generate_json(
             load_prompt(
                 self.config.root,
@@ -420,6 +427,8 @@ class Scout:
                 banned=bullets(self.config.channel.persona.banned_topics),
                 covered=bullets((covered + self.state.used_topics)[-40:]),
                 record=track_record(self.state),
+                favor=favor,
+                fits=fits,
                 entries="\n".join(line(n, item) for n, item in enumerate(items, 1)),
             ),
             StoryPicks,
@@ -435,7 +444,10 @@ class Scout:
             ):
                 continue
             related = [items[i - 1] for i in dict.fromkeys(pick.ids)]
-            stories.append(Story(headline=pick.headline, why=pick.why, items=related))
+            formats = [name for name in dict.fromkeys(pick.fits) if name in special]
+            stories.append(
+                Story(headline=pick.headline, why=pick.why, formats=formats, items=related)
+            )
         stories = stories[:wanted]
         if stories:
             self._trace(stories)

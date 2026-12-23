@@ -225,6 +225,7 @@ class Story(BaseModel):
     status: StoryStatus = StoryStatus.NEEDS_SOURCE
     headline: str
     why: str = ""
+    formats: list[str] = []  # the formats with only_for that suit it, as the picker saw it
     items: list[StoryItem]
     source_url: str | None = None
     publisher: str = ""

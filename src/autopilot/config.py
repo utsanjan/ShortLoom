@@ -30,6 +30,7 @@ class Channel(Strict):
     name: str
     niche: str
     audience: str
+    favor: str = ""  # stories the picker rates one point higher, such as "stories set in India"
     language: str = "en"
     category_id: int = 27
 
@@ -45,6 +46,7 @@ class Persona(Strict):
 class Format(Strict):
     id: str
     description: str
+    only_for: str = ""  # the stories it suits, such as "scams". Empty: any story
 
 
 class VisualStyle(Strict):
@@ -83,9 +85,15 @@ class Schedule(Strict):
 class ChannelConfig(Strict):
     channel: Channel
     persona: Persona
-    formats: list[Format] = Field(min_length=2)  # rotation needs at least two
+    formats: list[Format]
     visual_styles: list[VisualStyle] = Field(min_length=1)
     schedule: Schedule
+
+    @model_validator(mode="after")
+    def _formats_rotate(self) -> ChannelConfig:
+        if sum(not f.only_for for f in self.formats) < 2:
+            raise ValueError("at least two formats must suit any story (no only_for), to rotate")
+        return self
 
 
 class VideoSettings(Strict):

@@ -7,6 +7,7 @@ import ipaddress
 import logging
 import re
 import socket
+import threading
 from dataclasses import dataclass, field
 from functools import lru_cache
 from urllib.parse import unquote, urljoin, urlsplit
@@ -26,6 +27,7 @@ MAX_REDIRECTS = 5
 MAX_PDF_PAGES = 12
 TIMEOUT = 25
 WIKIPEDIA = "wikipedia.org"
+ONE_AT_A_TIME = threading.Lock()  # Wikipedia asks API users for one request at a time
 # Everything from here on in an article is lists and links.
 WIKI_END = re.compile(
     r"^=+ *(See also|References|Notes|Citations|Sources|External links|Further reading"
@@ -128,13 +130,14 @@ def parse_html(html: str, url: str) -> Page:
 
 def wikipedia(host: str = f"en.{WIKIPEDIA}", **params: object) -> dict:
     """Ask Wikipedia's free API. It limits how often, so ask for many things at once."""
-    response = request(
-        "GET",
-        f"https://{host}/w/api.php",
-        what="Wikipedia",
-        headers=HEADERS,
-        params={"action": "query", "format": "json", "formatversion": 2, **params},
-    )
+    with ONE_AT_A_TIME:
+        response = request(
+            "GET",
+            f"https://{host}/w/api.php",
+            what="Wikipedia",
+            headers=HEADERS,
+            params={"action": "query", "format": "json", "formatversion": 2, **params},
+        )
     try:
         return response.json()["query"]
     except (ValueError, KeyError, TypeError) as exc:

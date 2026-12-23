@@ -2,8 +2,11 @@ import base64
 import copy
 import json
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -251,6 +254,24 @@ def test_justice_offers_closed_cases_from_a_random_page(monkeypatch):
         StorySource(name="J", type="justice")
 
 
+def test_wikipedia_is_asked_one_thing_at_a_time(monkeypatch):
+    guard, busy, most = threading.Lock(), [0], [0]
+
+    def answer(method, url, **kwargs):
+        with guard:
+            busy[0] += 1
+            most[0] = max(most[0], busy[0])
+        threading.Event().wait(0.03)  # room for another list to ask meanwhile
+        with guard:
+            busy[0] -= 1
+        return SimpleNamespace(json=lambda: {"query": {}})
+
+    monkeypatch.setattr(web, "request", answer)
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda _: web.wikipedia(list="categorymembers"), range(6)))
+    assert most[0] == 1
+
+
 def test_wikipedia_needs_a_category():
     with pytest.raises(ValueError, match="at least one category"):
         StorySource(name="W", type="wikipedia")
@@ -368,6 +389,29 @@ def test_too_few_measured_videos_tell_the_picker_nothing(scout, state, make_job)
     scouting.run()
     assert "usual reach" not in provider.prompts[0]
     assert "\n\nAlready covered or offered" in provider.prompts[0]
+
+
+def test_the_picker_favors_what_viewers_care_about_and_marks_kept_formats(scout, config):
+    (kept,) = [f for f in config.channel.formats if f.only_for]
+    config.channel.channel.favor = "stories set in Ruritania"
+    fits = [kept.id, "the_heist", "the_pyramid", kept.id]  # for any story, unknown, repeated
+    picks = {"stories": [{**PICKS["stories"][0], "fits": fits}]}
+    scouting, provider = scout(StoryPicks=picks)
+    (story,) = scouting.run()
+    assert story.formats == [kept.id]
+    prompt = provider.prompts[0]
+    assert "enough. Add one point for stories set in Ruritania: they matter most" in prompt
+    listed = f"stop\n- fits: the ids of the formats below that suit it, or []:\n  - {kept.id}: "
+    assert listed in prompt and f"  - {kept.id}: {kept.only_for}\n\nSkip entries" in prompt
+
+
+def test_without_kept_formats_or_favors_the_picker_hears_neither(scout, config):
+    config.channel.formats = [f for f in config.channel.formats if not f.only_for]
+    scouting, provider = scout()
+    scouting.run()
+    prompt = provider.prompts[0]
+    assert "- fits:" not in prompt and "Add one point" not in prompt
+    assert "is not enough.\n- why: one sentence on what makes people stop\n\nSkip" in prompt
 
 
 def test_old_stories_expire(scout, state):

@@ -5,6 +5,7 @@ channel:
   name: "<CHANNEL NAME>"
   niche: "True stories of hackers, spies, impostors and heists, and the small tricks and mistakes behind them"
   audience: "Curious young people, many of them in India, who use tech every day but aren't security experts"
+  favor: ""                  # stories the picker rates higher, such as "stories set in India"
   language: "en"
   category_id: 28            # 27 Education, 28 Science & Tech, 22 People & Blogs
 
@@ -15,7 +16,8 @@ persona:
   opinions: []               # only needed if you turn stories off. Things you really think
   banned_topics: ["medical advice", "stock picks", "politics"]
 
-formats:                     # rotated. Never the same format twice in a row
+formats:                     # rotated, never the same one twice in a row. One with only_for
+                             # is kept for the stories it suits, and goes first for them
   - id: the_trick
     description: "Open with the simple object or trick that beat the system. Then who used it and why it worked, in plain words. Let the damage grow, and end on how it was stopped or what it changed."
   - id: the_mistake
@@ -24,6 +26,9 @@ formats:                     # rotated. Never the same format twice in a row
     description: "Tell it as a heist, in order: what they were after, the way in, the moment it almost worked, what went wrong, and what was left. Open with the size of what was at stake."
   - id: the_mystery
     description: "Open with something strange that people saw and couldn't explain. Give one clue per scene, and reveal the cause in the last two scenes."
+  - id: the_scam
+    only_for: "scams, where someone is talked into handing over money, codes or access by a message, call or offer"
+    description: "Open with the message, call or offer as the victim got it. Then how it drew them in, one moment at a time, as they lived it, and the point where they could still have stopped. Near the end, reveal the detail in the source that gives this scam away."
 
 visual_styles:               # everything on screen is solid black, white or accent_color
                              # font is for captions and small text, title_font for the hook,

@@ -7,7 +7,15 @@ from autopilot import topics
 from autopilot.errors import LLMError, ProviderError
 from autopilot.llm.base import LLMClient, build_client
 from autopilot.metadata import metadata_problems, write_metadata
-from autopilot.models import Idea, JobStatus, Performance, Topic, VideoMetadata, VideoStats
+from autopilot.models import (
+    Idea,
+    JobStatus,
+    Performance,
+    Story,
+    Topic,
+    VideoMetadata,
+    VideoStats,
+)
 from autopilot.scriptwriter import (
     Narration,
     _usable_label,
@@ -352,6 +360,21 @@ def test_formats_and_styles_rotate(config, state, make_job):
     assert len(set(formats[:4])) == 4 and formats[:4] == formats[4:]
     assert all(a[1] != b[1] for a, b in zip(seen, seen[1:], strict=False))
     assert choose_format_and_style(config, state, exclude_format=formats[4])[0] != formats[4]
+
+
+def test_a_format_for_some_stories_goes_first_for_them_and_nowhere_else(config, state, make_job):
+    (kept,) = [f.id for f in config.channel.formats if f.only_for]
+    suited = Story(headline="A fake parcel call", formats=[kept], items=[])
+    other = Story(headline="A spy in the embassy", items=[])
+    for _ in range(10):
+        format_id = choose_format_and_style(config, state, story=other)[0]
+        assert format_id != kept
+        make_job(JobStatus.IDEA, format_id=format_id)
+    assert choose_format_and_style(config, state, story=suited)[0] == kept
+    # Asking again for a new version, or right after it was used, gives another format.
+    assert choose_format_and_style(config, state, exclude_format=kept, story=suited)[0] != kept
+    make_job(JobStatus.IDEA, format_id=kept)
+    assert choose_format_and_style(config, state, story=suited)[0] != kept
 
 
 def test_metadata_rules_and_credits(config, make_job, llm):

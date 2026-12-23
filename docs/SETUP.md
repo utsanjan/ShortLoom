@@ -59,6 +59,8 @@ Open `config/channel.yaml` and replace every `<...>` placeholder. Git ignores th
 
 The stories come from Wikipedia categories, closed US court cases and a news feed, all listed under `stories` in `config/settings.yaml`. Change them to cover another subject, such as shipwrecks or art thefts, and adjust the niche and formats in `config/channel.yaml` to match. You can also add more news feeds there. With `enabled: false`, the channel makes up its own topics.
 
+Two optional settings in `config/channel.yaml` steer the stories. `favor` names stories your viewers care most about, such as "stories set in India": the picker rates them one point higher. A format with `only_for`, such as the example's `the_scam`, is used only for the stories it suits, and goes first for them. The other formats keep rotating.
+
 To change the color, set `accent_color` in `config/channel.yaml`. Everything else on screen stays black and white. For calmer videos, turn off `sound_effects` in `config/settings.yaml`.
 
 ## 3. Get the keys

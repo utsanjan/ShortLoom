@@ -238,8 +238,12 @@ def choose_format_and_style(
     state: State,
     rng: random.Random | None = None,
     exclude_format: str | None = None,
+    story: Story | None = None,
 ) -> tuple[str, str]:
-    """Least recently used wins, so the previous job's format and style never repeat."""
+    """Least recently used wins, so the previous job's format and style never repeat.
+
+    A format with `only_for` goes first for a story it suits, and is never used for others.
+    """
     rng = rng or random.Random()
     history = list(reversed(state.jobs))
 
@@ -249,9 +253,16 @@ def choose_format_and_style(
         oldest = max(age.values())
         return rng.choice([o for o in allowed if age[o] == oldest])
 
-    format_id = pick(
-        [f.id for f in config.channel.formats], [job.format_id for job in history], exclude_format
-    )
+    used = [job.format_id for job in history]
+    previous = used[0] if used else None
+    suits = story.formats if story else []
+    special = [
+        f.id
+        for f in config.channel.formats
+        if f.only_for and f.id in suits and f.id not in (exclude_format, previous)
+    ]
+    general = [f.id for f in config.channel.formats if not f.only_for]
+    format_id = pick(special, used, None) if special else pick(general, used, exclude_format)
     style_id = pick(
         [s.id for s in config.channel.visual_styles], [job.style_id for job in history], None
     )

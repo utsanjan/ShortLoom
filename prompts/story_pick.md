@@ -13,8 +13,8 @@ Pick up to $count stories, best first. The best ones have all of these:
 For each one return:
 - ids: the numbers of every entry about that same event
 - headline: what happened, in your own words, at most 14 words. Put the strangest true detail first, and say no more than the entry does
-- interest: 0 to 10, how likely a stranger who knows nothing about computers is to stop scrolling for it. 8 or more means they would tell a friend about it. Being famous or technically clever is not enough.
-- why: one sentence on what makes people stop
+- interest: 0 to 10, how likely a stranger who knows nothing about computers is to stop scrolling for it. 8 or more means they would tell a friend about it. Being famous or technically clever is not enough.$favor
+- why: one sentence on what makes people stop$fits
 
 Skip entries that only explain a term, a tool, a technique or a law, and lists. Skip stories about sex crimes, children, leaked private lives, or someone who is only accused. Also skip these subjects:
 $banned

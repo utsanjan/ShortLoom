@@ -155,7 +155,9 @@ class Pipeline:
             topic, _ = topics.pick_topic(self.config, self.state, self.llm, self.rng)
         if topic is None:
             return None
-        format_id, style_id = choose_format_and_style(self.config, self.state, self.rng)
+        format_id, style_id = choose_format_and_style(
+            self.config, self.state, self.rng, story=self.state.story(topic.story_id)
+        )
         job = VideoJob(
             topic=topic,
             format_id=format_id,
@@ -213,7 +215,11 @@ class Pipeline:
 
     def _reset_for_regeneration(self, job: VideoJob) -> None:
         job.format_id, job.style_id = choose_format_and_style(
-            self.config, self.state, self.rng, exclude_format=job.format_id
+            self.config,
+            self.state,
+            self.rng,
+            exclude_format=job.format_id,
+            story=self.state.story(job.topic.story_id),
         )
         fresh = VideoJob(
             id=job.id, created_at=job.created_at, topic=job.topic, format_id=job.format_id,

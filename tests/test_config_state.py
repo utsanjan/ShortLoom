@@ -37,6 +37,8 @@ def test_valid_channel_loads(tmp_path, channel_data):
         (lambda d: d["schedule"].update(publish_slots=["7pm"]), "24-hour"),
         (lambda d: d["visual_styles"][0].update(accent_color="yellow"), "accent_color"),
         (lambda d: d["channel"].update(nich="typo"), "channel.nich"),
+        # Only one format would be left to rotate through.
+        (lambda d: [f.update(only_for="scams") for f in d["formats"][1:]], "at least two formats"),
     ],
 )
 def test_bad_values_are_named(tmp_path, channel_data, change, expected):
