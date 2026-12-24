@@ -104,6 +104,8 @@ class Word(BaseModel):
     word: str
     start: float
     end: float
+    # How sure Whisper is of it, 0 to 1. Only for checking a voice, so never saved.
+    probability: float = Field(1.0, exclude=True)
 
 
 # Descriptions saved before the owner chose never to label videos as AI still carry this note.

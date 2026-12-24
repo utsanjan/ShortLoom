@@ -44,6 +44,17 @@ class Persona(Strict):
     tone: str
     opinions: list[str] = []  # for topics made up here. A story comes with the take I picked
     banned_topics: list[str] = []
+    # Words the voice says wrong, respelled as they should sound, such as {"Huawei": "Wah-way"}.
+    # Only the voice reads the respelling: captions, titles and descriptions keep the real word.
+    pronounce: dict[str, str] = {}
+
+    @field_validator("pronounce")
+    @classmethod
+    def _pronounce_is_words(cls, pronounce: dict[str, str]) -> dict[str, str]:
+        for word, sound in pronounce.items():
+            if not word.strip() or not sound.strip():
+                raise ValueError("persona.pronounce: give each word and how it sounds")
+        return {word.strip(): sound.strip() for word, sound in pronounce.items()}
 
 
 class Format(Strict):
@@ -119,6 +130,12 @@ class MusicSource(Strict):
 
 class AudioSettings(Strict):
     voice_speed: float = Field(1.2, ge=0.8, le=1.3)  # AI voice only
+    # How the voice with feeling tells it
+    voice_pitch: float = Field(
+        0.0, ge=-2, le=2
+    )  # semitones, below 0 deeper; past -0.5 less like you
+    voice_shape: bool = True  # a brisk hook, a beat after it, a pause before the payoff, a calm end
+    voice_polish: bool = True  # a touch clearer on phone speakers
     sound_effects: bool = True
     effects_volume_db: float = -14
     music_volume_db: float = -20

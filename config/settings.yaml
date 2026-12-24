@@ -1,6 +1,9 @@
 video: { width: 1080, height: 1920, fps: 30, crf: 21, preset: "veryfast", max_seconds: 45, min_seconds: 20 }  # short videos get watched to the end
 audio:
   voice_speed: 1.2           # the AI voice; 1.0 is its normal pace
+  voice_pitch: -0.5          # semitones, below 0 deeper; past -0.5 it sounds less like you
+  voice_shape: true          # a brisker hook, a beat after it, a pause before the payoff, a calm ending
+  voice_polish: true         # a touch clearer on phone speakers
   sound_effects: true        # whooshes, pops and a riser before the payoff
   effects_volume_db: -14
   music_volume_db: -20

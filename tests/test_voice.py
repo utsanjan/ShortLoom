@@ -94,24 +94,70 @@ def test_an_unclear_line_is_read_again_and_the_clearer_take_kept(voice, takes, t
     assert takes.said == [0, 1] and level(track.path) == 0.3
 
 
-def test_of_two_unclear_takes_the_clearer_is_kept(voice, takes, tmp_path):
-    takes.slurs.update({0: 1, 1: 2})
+def test_of_three_unclear_takes_the_clearest_is_kept_and_its_doubts_told(voice, takes, tmp_path):
+    takes.slurs.update({0: 2, 1: 1, 2: 2})
     track = voice.synthesize([LINE], tmp_path / "v.wav", "job1")
-    assert takes.said == [0, 1] and level(track.path) == 0.2
+    assert takes.said == [0, 1, 2] and level(track.path) == 0.3
+    assert voice.doubts == ["flipped"]  # the pipeline holds the video for me to hear
+    takes.slurs.clear()
+    voice.synthesize([LINE], tmp_path / "v.wav", "job2")
+    assert voice.doubts == []  # each track starts afresh
+
+
+def words(text: str, unsure: dict[str, float] | None = None) -> list[Word]:
+    unsure = unsure or {}
+    return [Word(word=w, start=0, end=0, probability=unsure.get(w, 0.9)) for w in text.split()]
 
 
 @pytest.mark.parametrize(
-    ("heard", "score"),
+    ("line", "heard", "score", "doubts"),
     [
-        ("She flipped the on -off switch.", 1),  # a hyphen is a space
-        ("She quit the on-off switch.", 0.8),
-        ("She flipped the switch.", 0.6),  # skipped words count
-        ("Martha and Zylo X sent $25.", 1),  # names and numbers don't
+        (LINE, words("She flipped the on -off switch."), 1, []),  # a dash is a space
+        (LINE, words("She flipped the on-off switch."), 1, []),
+        (LINE, words("She quit the on-off switch."), 5 / 6, ["flipped"]),
+        (LINE, words("She flipped the switch."), 4 / 6, ["on", "off"]),  # skipped words count
+        # A name spelled Whisper's way is fine; numbers aren't checked
+        ("Marta and ZyloX sent $25.", words("Martha and ZyloX sent $25."), 1, []),
+        # Said so badly that Whisper is only guessing: names too
+        (LINE, words("She flipped the on-off switch.", {"switch.": 0.1}), 5 / 6, ["switch"]),
+        (
+            "Agents warned Nokia.",
+            words("Aliens warned Nokia.", {"Aliens": 0.09}),
+            2 / 3,
+            ["Agents"],
+        ),  # fmt: skip
+        ("Marta left.", words("left."), 1 / 2, ["Marta"]),  # a name left out
+        # Numbers written Whisper's way
+        ("Play one, and wait.", words("Play 1 and wait."), 1, []),
+        ("Up fifty percent.", words("Up 50%."), 1, []),
+        ("A hundred and ten men.", words("110 men."), 1, []),
+        ("One man ran.", words("1 man fell."), 1 / 2, ["ran"]),
     ],
 )
-def test_clarity_counts_the_ordinary_words_heard(heard, score):
-    line = LINE if heard.startswith("She") else "Marta and ZyloX sent $25."
-    assert clarity(line, heard) == pytest.approx(score)
+def test_clarity_finds_the_words_in_doubt(line, heard, score, doubts):
+    assert clarity(line, heard) == (pytest.approx(score), doubts)
+
+
+def test_the_voice_reads_respellings_but_is_checked_against_the_real_words(
+    voice, tmp_path, monkeypatch
+):
+    read = []
+    voice.pronounce = {"Huawei": "Wah-way", "routers": "rowters"}
+    voice.whisper = WhisperSettings()
+    voice._engine = SimpleNamespace(
+        sr=RATE, generate=lambda text, **_: read.append(text) or torch_like()
+    )
+    monkeypatch.setattr(
+        module, "transcribe", lambda path, settings, cache_dir: words("Huawei's routers won.")
+    )
+    voice.synthesize(["Huawei's ROUTERS won."], tmp_path / "v.wav", "job1")
+    assert read == ["Wah-way's rowters won."] and voice.doubts == []
+
+
+def torch_like():
+    """What the model returns: a tensor of one row."""
+    torch = pytest.importorskip("torch")
+    return torch.zeros(1, RATE)
 
 
 def test_a_loud_line_is_turned_down(voice, tmp_path):
@@ -226,10 +272,10 @@ def test_my_voice_never_hands_over_to_another(mine, tmp_path):
 def test_a_video_read_again_gets_new_takes(mine, tmp_path, monkeypatch):
     takes = []
     mine._say = lambda text, job_id, take: takes.append(take) or tone(1.0)
-    monkeypatch.setattr(mine, "_pace", lambda path, words, duration, job_id: duration)
+    monkeypatch.setattr(mine, "_finish", lambda path, words, duration, *_: duration)
     for job_id in ("job1", "job1", "job2"):
         mine.synthesize(["One."], tmp_path / f"{job_id}.wav", job_id)
-    assert takes == [0, 2, 0]
+    assert takes == [0, module.TAKES, 0]  # a second reading starts after the first one's takes
 
 
 def test_my_recording_becomes_the_clip_and_can_be_turned_off(tmp_path, monkeypatch):
@@ -254,3 +300,76 @@ def test_my_recording_becomes_the_clip_and_can_be_turned_off(tmp_path, monkeypat
     with pytest.raises(ConfigError, match="Record 10 to 15 seconds"):
         run(str(recording))
     assert not clip.exists() and not sealed.exists()
+
+
+def runs(path) -> tuple[list[float], list[float]]:
+    """The lengths of the sounds in a track, and of the silences between them, to 10 ms."""
+    audio, rate = soundfile.read(str(path))
+    step = rate // 100
+    frames = np.abs(audio[: len(audio) // step * step]).reshape(-1, step).max(axis=1)
+    loud = frames > 1e-3
+    pieces = np.split(loud, np.flatnonzero(np.diff(loud.astype(int))) + 1)
+    sounds = [len(p) / 100 for p in pieces if p[0]]
+    silences = [len(p) / 100 for p in pieces[1:-1] if not p[0]]
+    return sounds, silences
+
+
+STORY = ["Hook here.", "Two.", "Three.", "The payoff.", "Closing line."]
+
+
+def test_a_story_has_a_beat_after_the_hook_and_a_pause_before_the_payoff(voice, tmp_path):
+    voice.shape = True
+    voice._say = lambda text, job_id, take: tone(1.0)
+    track = voice.synthesize(STORY, tmp_path / "v.wav", "job1")
+    sounds, silences = runs(track.path)
+    beat, pause, before = module.BEAT, SCENE_PAUSE, module.BEFORE_PAYOFF
+    assert silences == pytest.approx([beat, pause, before, pause], abs=0.02)
+    hook, end = 1 / module.HOOK_TEMPO, 1 / module.END_TEMPO
+    assert sounds == pytest.approx([hook, 1, 1, end, end], abs=0.02)
+
+
+def test_a_short_script_is_read_evenly(voice, tmp_path):
+    voice.shape = True
+    voice._say = lambda text, job_id, take: tone(1.0)
+    _, silences = runs(voice.synthesize(STORY[:3], tmp_path / "v.wav", "job1").path)
+    assert silences == pytest.approx([SCENE_PAUSE] * 2, abs=0.02)
+
+
+def test_planned_pauses_are_not_sped_away_with_my_voice(mine, tmp_path):
+    mine.shape = True
+    mine._say = lambda text, job_id, take: tone(1.0)
+    script = ["One two three."] * 5
+    track = mine.synthesize(script, tmp_path / "v.wav", "job1")
+    extra = (module.BEAT - SCENE_PAUSE) + (module.BEFORE_PAYOFF - SCENE_PAUSE)
+    words = 15 / (module.WORDS_A_MINUTE * 1.2) * 60
+    assert track.duration == pytest.approx(words + extra, abs=0.05)
+
+
+def test_the_delivery_comes_from_the_settings(tmp_path):
+    voice = ChatterboxVoice(FakeKokoro(), tmp_path, audio=cfg.AudioSettings(voice_pitch=-1))
+    assert (voice.shape, voice.pitch) == (True, -1)
+    plain = ChatterboxVoice(FakeKokoro(), tmp_path)  # as it always read
+    assert (plain.shape, plain.pitch) == (False, 0.0)
+
+
+def pitch_of(path) -> float:
+    audio, rate = soundfile.read(str(path))
+    spectrum = np.abs(np.fft.rfft(audio))
+    return float(np.fft.rfftfreq(len(audio), 1 / rate)[spectrum.argmax()])
+
+
+def test_a_lower_pitch_keeps_the_length(voice, tmp_path):
+    voice._say = lambda text, job_id, take: tone(2.0)  # 220 Hz
+    voice.pitch = -12  # an octave, to be measured easily
+    track = voice.synthesize(["Low."], tmp_path / "v.wav", "job1")
+    assert pitch_of(track.path) == pytest.approx(110, abs=2)
+    assert track.duration == pytest.approx(2.0, abs=0.03)
+
+
+def test_my_voice_is_paced_and_lowered_in_one_pass(mine, tmp_path):
+    mine._say = lambda text, job_id, take: tone(2.7)
+    mine.pitch = -0.5
+    track = mine.synthesize([SIX, SEVEN], tmp_path / "v.wav", "job1")
+    assert track.duration == pytest.approx(5.0, abs=0.03)  # as without the pitch
+    assert pitch_of(track.path) == pytest.approx(220 * 2 ** (-0.5 / 12), abs=1)
+    assert [path.name for path in tmp_path.glob("*.wav")] == ["v.wav"]

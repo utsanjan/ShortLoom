@@ -5,7 +5,8 @@ Turbo copies a voice from a short clip and tells the story instead: yours, from
 assets/voice/clip.wav, or else the Kokoro voice. On two real scripts its pitch moved about 50%
 more and its lines stopped sharing one melody, while naturalness, accuracy and pace stayed the
 same. Now and then it slurs a word, so Whisper listens to each line and an unclear one is read
-again. It is much slower, a few minutes a video on a GitHub runner, so only the workflow that
+again, and a word still in doubt holds the video for the owner to hear first. It is much
+slower, a few minutes a video on a GitHub runner, so only the workflow that
 makes videos installs it (requirements-voice.txt). Without it, or when it fails, Kokoro speaks,
 but never in place of your own voice: then the video waits for a later run.
 """
@@ -16,18 +17,20 @@ import hashlib
 import logging
 import re
 import tempfile
+from difflib import SequenceMatcher
 from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 
-from autopilot.config import WhisperSettings
+from autopilot.config import AudioSettings, WhisperSettings
 from autopilot.errors import AutopilotError
-from autopilot.transcribe import heard_words, transcribe
+from autopilot.models import Word
+from autopilot.transcribe import _normalize, transcribe
 from autopilot.utils.ffmpeg import run_ffmpeg
 from autopilot.utils.logging import for_job, redact
 from autopilot.voice.base import VoiceTrack
-from autopilot.voice.kokoro_tts import SCENE_PAUSE, KokoroVoice, speakable
+from autopilot.voice.kokoro_tts import SCENE_PAUSE, KokoroVoice, respell, speakable
 
 log = logging.getLogger(__name__)
 
@@ -59,27 +62,76 @@ REFERENCE = [
 REFERENCE_LUFS = -27  # the loudness Chatterbox expects of a clip it copies
 QUIET_DB = -40  # below the loudest sample, the silence trimmed off both ends of each line
 KEEP = 0.04  # seconds of that silence kept
-TAKES = 2  # an unclear line is read once more, and the clearer take kept
-CLEAR = 1.0  # the share of a line's ordinary words that Whisper must hear
+TAKES = 3  # an unclear line is read again, up to this many times, and the clearest take kept
+CLEAR = 1.0  # the share of a line's words that must come through
+# Below this, Whisper is guessing: on real videos, words said wrong came out at 0.01 to 0.2,
+# while words said well are mostly above 0.5.
+SURE = 0.3
 DASHES = re.compile(r"[\s\-‐‑–—]+")  # Whisper hears "on-off" as "on off"
-# Not a name or a number: Whisper spells those its own way, as "Katherine" for "Kathryn".
+# An ordinary word must be heard as written. A name only needs to be heard with confidence,
+# since Whisper spells names its own way, as "Katherine" for "Kathryn". Numbers aren't checked.
 ORDINARY = re.compile(r"[a-z'’]+")
+NAME = re.compile(r"[A-Za-z'’]+")
+# Whisper writes numbers its own way, "1" for "one" and "50%" for "50 percent", so number words
+# aren't checked either, nor the "a" of "a hundred" or the "and" of "two hundred and ten".
+NUMBERS = frozenset(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy "
+    "eighty ninety hundred thousand million billion trillion percent".split()
+)
 EDGES = re.compile(r"^[^\w'’]+|[^\w'’]+$")
 # Your own clip sets your voice but also your pace, so the finished track is brought to the pace
 # of the narrator, pauses included. Then videos keep their length, and no script is rewritten.
 WORDS_A_MINUTE = 130  # at voice_speed 1.0. At 1.2, 156: the narrator's pace on two real scripts
 PACE_SLACK = 0.03  # this close, the pace is left alone
 TEMPO = (0.85, 1.25)  # the most it is slowed down or sped up
+# How a story is told, with voice_shape on: the hook a little brisker, a beat after it, a pause
+# before the last scene, where the payoff and its riser are, and the payoff and the closing line
+# a little slower. The planned pauses are kept out of the pace, so the rest isn't hurried.
+HOOK_TEMPO = 1.06
+END_TEMPO = 0.93
+BEAT = 0.22  # seconds after the hook
+BEFORE_PAYOFF = 0.45
 
 
-def clarity(text: str, heard: str) -> float:
-    """The share of a line's ordinary words that Whisper heard, in order."""
-    said = [word for word in DASHES.split(text) if word]
-    ordinary = {i for i, word in enumerate(said) if ORDINARY.fullmatch(EDGES.sub("", word))}
-    if not ordinary:
-        return 1.0
-    found = heard_words(said, [word for word in DASHES.split(heard) if word])
-    return len(found & ordinary) / len(ordinary)
+def clarity(text: str, heard: list[Word]) -> tuple[float, list[str]]:
+    """The share of a line's words that came through, and the words in doubt.
+
+    A word is in doubt when it was skipped, heard as another word (names excepted), or heard
+    with too little confidence.
+    """
+    said = [EDGES.sub("", word) for word in DASHES.split(text) if word]
+    checked = [i for i, word in enumerate(said) if NAME.fullmatch(word) and not _number(said, i)]
+    if not checked:
+        return 1.0, []
+    words = [w for item in heard for w in _split(item)]
+    a, b = [_normalize(w) for w in said], [_normalize(w.word) for w in words]
+    match: dict[int, Word | None] = {}
+    for op, a1, a2, b1, b2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        for k in range(a2 - a1):
+            if op == "equal":
+                match[a1 + k] = words[b1 + k]
+            elif op == "replace" and k < b2 - b1 and not ORDINARY.fullmatch(said[a1 + k]):
+                match[a1 + k] = words[b1 + k]  # a name, spelled Whisper's way
+    doubts = [
+        said[i] for i in checked if (found := match.get(i)) is None or found.probability < SURE
+    ]
+    return 1 - len(doubts) / len(checked), doubts
+
+
+def _number(said: list[str], i: int) -> bool:
+    """A number word, or the "a" or "and" of one."""
+    word = said[i].lower()
+    neighbors = said[i - 1 : i] + said[i + 1 : i + 2]
+    return word in NUMBERS or (
+        word in {"a", "an", "and"} and any(near.lower() in NUMBERS for near in neighbors)
+    )
+
+
+def _split(word: Word) -> list[Word]:
+    """Whisper hears "on-off" as one word; the script splits it at the dash."""
+    parts = [part for part in DASHES.split(word.word) if part]
+    return [word.model_copy(update={"word": part}) for part in parts] or [word]
 
 
 def at_loudness(audio: np.ndarray, rate: int, path: Path) -> Path:
@@ -115,11 +167,18 @@ class ChatterboxVoice:
         cache_dir: Path,
         whisper: WhisperSettings | None = None,
         clip: Path | None = None,
+        pronounce: dict[str, str] | None = None,
+        audio: AudioSettings | None = None,
     ):
         self.kokoro = kokoro  # the voice it copies, and speaks instead when it can't
         self.cache_dir = cache_dir
         self.whisper = whisper  # listens to each line; without it, every line is read once
         self.clip = clip  # your own voice, if you recorded it: copied instead of Kokoro's
+        self.pronounce = pronounce or {}  # words it says wrong, and how they should sound
+        self.doubts: list[str] = []  # words of the last track that may be said wrong
+        # How it tells the story. Without settings it reads as it always did.
+        self.shape = audio.voice_shape if audio else False
+        self.pitch = audio.voice_pitch if audio else 0.0
         self.model_dir = cache_dir / "models" / "chatterbox-turbo"
         self.failed = ""  # once it fails, it doesn't try again this run
         self._readings: dict[str, int] = {}  # a video read again gets new takes
@@ -173,33 +232,32 @@ class ChatterboxVoice:
         seed = hashlib.sha256(f"{job_id}:{take}:{text}".encode()).hexdigest()[:8]
         torch.manual_seed(int(seed, 16))
         with torch.inference_mode():
-            audio = self._engine.generate(text)
+            audio = self._engine.generate(respell(text, self.pronounce))
         return trim(audio.squeeze(0).cpu().numpy().astype(np.float32), self._engine.sr)
 
-    def _clarity(self, audio: np.ndarray, text: str, scratch: Path) -> float:
-        """How much of the line Whisper hears as written."""
+    def _clarity(self, audio: np.ndarray, text: str, scratch: Path) -> tuple[float, list[str]]:
+        """How much of the line Whisper hears as written: the real words, not the respellings."""
         import soundfile
 
         assert self.whisper
         path = scratch / "line.wav"
         soundfile.write(str(path), audio, self._engine.sr)
-        return clarity(
-            text, " ".join(w.word for w in transcribe(path, self.whisper, self.cache_dir))
-        )
+        return clarity(text, transcribe(path, self.whisper, self.cache_dir))
 
     def _line(self, text: str, job_id: str | None, scratch: Path, first: int = 0) -> np.ndarray:
         """The clearest of up to TAKES readings of a line."""
-        best, best_score = np.zeros(0, np.float32), -1.0
+        best, best_score, best_doubts = np.zeros(0, np.float32), -1.0, []
         for take in range(first, first + TAKES):
             audio = self._say(text, job_id, take)
             if self.whisper is None:
                 return audio
-            score = self._clarity(audio, text, scratch)
+            score, doubts = self._clarity(audio, text, scratch)
             if score > best_score:
-                best, best_score = audio, score
+                best, best_score, best_doubts = audio, score, doubts
             if score >= CLEAR:
                 break
             for_job(log, job_id).info("A line was %.0f%% clear: %s", score * 100, text)
+        self.doubts += [word for word in best_doubts if word not in self.doubts]
         return best
 
     def synthesize(self, segments: list[str], dest: Path, job_id: str | None = None) -> VoiceTrack:
@@ -211,27 +269,34 @@ class ChatterboxVoice:
             raise AutopilotError("The script has nothing to say")
         if self.failed:
             return self._instead(segments, dest, job_id)
+        self.doubts = []
         reading = self._readings.get(job_id or "", 0)
         self._readings[job_id or ""] = reading + 1
         try:
             with tempfile.TemporaryDirectory() as folder:
                 scratch, first = Path(folder), reading * TAKES
                 spoken = [self._line(text, job_id, scratch, first) for text in lines]
+                pauses, extra = [SCENE_PAUSE] * (len(spoken) - 1), 0.0
+                if self.shape and len(spoken) >= 4:
+                    spoken, pauses, extra = self._shape(spoken, scratch, job_id)
             rate = self._engine.sr
         except Exception as exc:  # not installed, no download, out of memory
             self.failed = redact(str(exc))[:200] or type(exc).__name__
             logger.warning("Chatterbox couldn't speak (%s)", self.failed)
             return self._instead(segments, dest, job_id)
-        pause = np.zeros(int(rate * SCENE_PAUSE), np.float32)
-        track = np.concatenate([part for line in spoken for part in (line, pause)][:-1])
+        parts = []
+        for number, line in enumerate(spoken):
+            parts.append(line)
+            if number < len(pauses):
+                parts.append(np.zeros(int(rate * pauses[number]), np.float32))
+        track = np.concatenate(parts)
         peak = float(np.abs(track).max())
         if peak > 0.99:
             track = track * (0.99 / peak)
         dest.parent.mkdir(parents=True, exist_ok=True)
         soundfile.write(str(dest), track, rate)
-        duration = len(track) / rate
-        if self.owner:
-            duration = self._pace(dest, sum(len(text.split()) for text in lines), duration, job_id)
+        words = sum(len(text.split()) for text in lines)
+        duration = self._finish(dest, words, len(track) / rate, job_id, extra)
         logger.info("Chatterbox spoke %.1f s", duration)
         return VoiceTrack(dest, duration)
 
@@ -241,16 +306,64 @@ class ChatterboxVoice:
             raise AutopilotError(f"Your voice couldn't be made: {self.failed}")
         return self.backup.synthesize(segments, dest, job_id)
 
-    def _pace(self, path: Path, words: int, duration: float, job_id: str | None) -> float:
-        """Bring your voice to the pace the scripts are written for. Returns the new length."""
+    def _shape(
+        self, spoken: list[np.ndarray], scratch: Path, job_id: str | None
+    ) -> tuple[list[np.ndarray], list[float], float]:
+        """Tell it like a story: the lines, the pauses between them, and the seconds of planned
+        pause beyond the usual."""
+        payoff = len(spoken) - 2  # the last scene; the closing line follows it
+        tempos = [HOOK_TEMPO] + [1.0] * (payoff - 1) + [END_TEMPO] * 2
+        spoken = [
+            self._tempo(line, tempo, scratch, job_id)
+            for line, tempo in zip(spoken, tempos, strict=True)
+        ]
+        pauses = [SCENE_PAUSE] * (len(spoken) - 1)
+        pauses[0], pauses[payoff - 1] = BEAT, BEFORE_PAYOFF
+        return spoken, pauses, (BEAT - SCENE_PAUSE) + (BEFORE_PAYOFF - SCENE_PAUSE)
+
+    def _tempo(
+        self, audio: np.ndarray, tempo: float, scratch: Path, job_id: str | None
+    ) -> np.ndarray:
+        """A line read faster or slower, at the same pitch."""
         import soundfile
 
-        target = words / (WORDS_A_MINUTE * self.kokoro.speed) * 60
-        tempo = min(max(duration / target, TEMPO[0]), TEMPO[1])
-        if abs(tempo - 1) <= PACE_SLACK:
+        if tempo == 1.0:
+            return audio
+        source, paced = scratch / "line-in.wav", scratch / "line-out.wav"
+        soundfile.write(str(source), audio, self._engine.sr)
+        run_ffmpeg(
+            ["-i", str(source), "-filter:a", f"atempo={tempo:.4f}", str(paced)], job_id=job_id
+        )
+        out, _ = soundfile.read(str(paced), dtype="float32")
+        return out
+
+    def _finish(
+        self, path: Path, words: int, duration: float, job_id: str | None, extra: float = 0.0
+    ) -> float:
+        """Bring your voice to the pace the scripts are written for, planned pauses aside, and
+        any voice to its pitch, in one pass. Returns the new length."""
+        import soundfile
+
+        tempo = 1.0
+        if self.owner:
+            target = words / (WORDS_A_MINUTE * self.kokoro.speed) * 60 + extra
+            tempo = min(max(duration / target, TEMPO[0]), TEMPO[1])
+            if abs(tempo - 1) <= PACE_SLACK:
+                tempo = 1.0
+        if tempo == 1.0 and not self.pitch:
             return duration
-        paced = path.with_name(f"{path.stem}-paced{path.suffix}")
-        run_ffmpeg(["-i", str(path), "-filter:a", f"atempo={tempo:.4f}", str(paced)], job_id=job_id)
-        paced.replace(path)
-        for_job(log, job_id).info("Your voice was brought to pace: %.2f times as fast", tempo)
+        pace, steps = tempo, []
+        if self.pitch:
+            # Played slower to sound lower, then sped up again: the resonance moves with the
+            # pitch, which is why the setting stays small.
+            factor, rate = 2 ** (self.pitch / 12), soundfile.info(str(path)).samplerate
+            steps = [f"asetrate={rate * factor:.0f}", f"aresample={rate}"]
+            tempo /= factor
+        steps.append(f"atempo={tempo:.4f}")
+        done = path.with_name(f"{path.stem}-done{path.suffix}")
+        run_ffmpeg(["-i", str(path), "-filter:a", ",".join(steps), str(done)], job_id=job_id)
+        done.replace(path)
+        for_job(log, job_id).info(
+            "The voice is %.2f times as fast and %+.1f semitones", pace, self.pitch
+        )
         return float(soundfile.info(str(path)).duration)

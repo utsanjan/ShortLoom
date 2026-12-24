@@ -17,6 +17,12 @@ LOGO_WIDTH = 56  # the watermark, in the top-right corner
 LOGO_MARGIN = (48, 48)  # from the right edge, and from the top
 MUSIC_EVEN = "loudnorm=I=-16:TP=-2:LRA=11"  # tracks differ by 12 dB, which hides the quiet ones
 MUSIC_TYPES = {".mp3", ".m4a", ".aac", ".wav", ".ogg", ".flac"}
+# Most people listen on a phone speaker: no rumble, less mud, words a touch clearer, softer "s"
+# sounds. On the owner's voice it scored as natural and as alike as without it; a warmer low end
+# and a compressor made it less of both, and loudnorm evens the mix anyway.
+VOICE_POLISH = (
+    "highpass=f=70,equalizer=f=380:t=q:w=1.2:g=-1.5,equalizer=f=3500:t=q:w=1.2:g=1,deesser=i=0.35"
+)
 
 
 def space_cuts(cuts: list[float], gap: float = 0.6) -> list[float]:
@@ -118,7 +124,8 @@ def _audio_filters(
     audio, total = plan.audio, plan.total
     stereo = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
     finish = f"loudnorm=I={audio.loudnorm_target}:TP=-1.5:LRA=11,aresample=48000[a]"
-    graph = [f"[{voice_input}:a]{stereo},apad=whole_dur={total:.3f}[voice]"]
+    polish = f"{VOICE_POLISH}," if audio.voice_polish else ""
+    graph = [f"[{voice_input}:a]{polish}{stereo},apad=whole_dur={total:.3f}[voice]"]
     layers = ["[voice]"]
     if music_input is not None:
         fade_at = max(total - MUSIC_FADE, 0)

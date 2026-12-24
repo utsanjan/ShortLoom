@@ -232,6 +232,22 @@ def test_my_voice_reads_a_garbled_script_again(make_pipeline, config, monkeypatc
         assert job.warnings == [job.voice_warning]
 
 
+class DoubtfulVoice(OwnVoice):
+    """My own voice, with words Whisper couldn't be sure of after every take."""
+
+    doubts = ["Huawei", "Agents"]
+
+
+def test_words_said_wrong_hold_the_video_even_on_autopilot(make_pipeline, state, bot):
+    state.bot.auto = True
+    job = make_pipeline(DoubtfulVoice(b"wav")).produce(count=1)[0]
+    assert job.status == JobStatus.IN_REVIEW and not job.approved
+    assert job.voice_warning == (
+        'These words may be said wrong: "Huawei", "Agents". Listen to them first.'
+    )
+    assert job.warnings == [job.voice_warning]
+
+
 def test_three_failures_stop_the_job(make_pipeline, state, bot):
     provider = FakeProvider(VideoMetadata=ProviderError("service down"))
     pipeline = make_pipeline(client=LLMClient([provider]))

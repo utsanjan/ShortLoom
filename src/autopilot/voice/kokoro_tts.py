@@ -37,10 +37,24 @@ def speakable(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def respell(text: str, pronounce: dict[str, str]) -> str:
+    """Put each word the voice says wrong the way it should sound, as a whole word in any case."""
+    for word, sound in pronounce.items():
+        text = re.sub(rf"(?<![\w'’]){re.escape(word)}(?!\w)", sound, text, flags=re.IGNORECASE)
+    return text
+
+
 class KokoroVoice:
-    def __init__(self, voice: str, cache_dir: Path, speed: float = 1.0):
+    def __init__(
+        self,
+        voice: str,
+        cache_dir: Path,
+        speed: float = 1.0,
+        pronounce: dict[str, str] | None = None,
+    ):
         self.voice = voice
         self.speed = speed
+        self.pronounce = pronounce or {}  # words it says wrong, and how they should sound
         self.model_dir = cache_dir / "models" / "kokoro"
 
     def ensure_models(self) -> None:
@@ -72,6 +86,7 @@ class KokoroVoice:
         pieces: list[np.ndarray] = []
         rate = 24000
         for text in filter(None, map(speakable, segments)):
+            text = respell(text, self.pronounce)
             audio, rate = self._engine.create(text, voice=self.voice, speed=self.speed, lang=lang)
             pieces += [audio, np.zeros(int(rate * SCENE_PAUSE), dtype=audio.dtype)]
         if not pieces:

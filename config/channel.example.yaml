@@ -16,6 +16,7 @@ persona:
   tone: "<e.g. blunt, funny, fast-paced>"
   opinions: []               # only needed if you turn stories off. Things you really think
   banned_topics: ["medical advice", "stock picks", "politics"]
+  pronounce: {}             # words the voice says wrong, respelled: { Huawei: "Wah-way" }. Voice only
 
 formats:                     # rotated, never the same one twice in a row. One with only_for
                              # is kept for the stories it suits, and goes first for them

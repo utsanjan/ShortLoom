@@ -31,7 +31,12 @@ def transcribe(
     model = _whisper(settings.model, settings.compute_type, str(cache_dir / "models" / "whisper"))
     segments, _ = model.transcribe(str(audio), word_timestamps=True, beam_size=5)
     words = [
-        Word(word=w.word.strip(), start=round(float(w.start), 3), end=round(float(w.end), 3))
+        Word(
+            word=w.word.strip(),
+            start=round(float(w.start), 3),
+            end=round(float(w.end), 3),
+            probability=round(float(w.probability), 3),
+        )
         for segment in segments
         for w in segment.words or []
     ]

@@ -48,10 +48,13 @@ def _pipeline(config: cfg.Config, state: State, dry_run: bool) -> Pipeline:
                 config.channel.persona.kokoro_voice,
                 config.cache_dir,
                 config.settings.audio.voice_speed,
+                config.channel.persona.pronounce,
             ),
             config.cache_dir,
             config.settings.whisper,
             config.root / cfg.VOICE_CLIP,
+            config.channel.persona.pronounce,
+            config.settings.audio,
         ),
         _telegram(dry_run),
     )

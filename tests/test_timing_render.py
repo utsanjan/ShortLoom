@@ -25,6 +25,7 @@ from autopilot.config import AudioSettings, VideoSettings
 from autopilot.errors import ProviderError
 from autopilot.models import Graphic, JobStatus, Scene, Word
 from autopilot.render import (
+    VOICE_POLISH,
     RenderPlan,
     Stamp,
     build_render_args,
@@ -430,6 +431,23 @@ def test_render_command_with_stamps_music_and_logo():
     assert "scale=56:-1" in text and "overlay=W-w-48:48" in text  # small, top right
     no_duck = plan(music=Path("m.mp3"), audio=AudioSettings(duck_under_voice=False))
     assert "sidechaincompress" not in graph(build_render_args(no_duck))
+
+
+def test_the_voice_is_polished_for_phone_speakers_before_the_mix():
+    text = graph(build_render_args(plan()))
+    assert f"[4:a]{VOICE_POLISH},aresample=48000" in text
+    plain = graph(build_render_args(plan(audio=AudioSettings(voice_polish=False))))
+    assert VOICE_POLISH not in plain and "[4:a]aresample=48000" in plain
+
+
+def test_ffmpeg_can_polish_a_voice():
+    source = "sine=f=220:d=0.5:sample_rate=24000"
+    result = subprocess.run(
+        [find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", source, "-af", VOICE_POLISH,
+         "-f", "null", "-"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert result.returncode == 0, result.stderr
 
 
 def test_shrink_stays_under_the_limit():

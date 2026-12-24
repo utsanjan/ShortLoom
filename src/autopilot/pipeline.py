@@ -292,6 +292,12 @@ class Pipeline:
                     job.voice_warning = (
                         f"Your voice read only {ratio:.0%} of the script right. Listen to it first."
                     )
+            doubts = getattr(self.voice, "doubts", [])
+            if doubts and not job.voice_note:  # the voice with feeling read it, not the plain one
+                # It may have said these wrong, so the video waits for me even on autopilot.
+                words = ", ".join(f'"{word}"' for word in doubts)
+                note = f"These words may be said wrong: {words}. Listen to them first."
+                job.voice_warning = f"{job.voice_warning} {note}".strip()
         if not heard:
             raise AutopilotError("No speech was recognized in the voice track")
         aligned = align(script_words, heard, track.duration)
