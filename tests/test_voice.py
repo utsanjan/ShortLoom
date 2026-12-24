@@ -1,5 +1,7 @@
 """The AI voice with feeling, with its model and Whisper replaced."""
 
+import contextlib
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -142,22 +144,38 @@ def test_the_voice_reads_respellings_but_is_checked_against_the_real_words(
     voice, tmp_path, monkeypatch
 ):
     read = []
+    monkeypatch.setitem(sys.modules, "torch", FAKE_TORCH)  # the Check workflow has no torch
     voice.pronounce = {"Huawei": "Wah-way", "routers": "rowters"}
     voice.whisper = WhisperSettings()
     voice._engine = SimpleNamespace(
-        sr=RATE, generate=lambda text, **_: read.append(text) or torch_like()
+        sr=RATE, generate=lambda text, **_: read.append(text) or Row(tone(1.0))
     )
     monkeypatch.setattr(
         module, "transcribe", lambda path, settings, cache_dir: words("Huawei's routers won.")
     )
     voice.synthesize(["Huawei's ROUTERS won."], tmp_path / "v.wav", "job1")
+    assert not voice.failed
     assert read == ["Wah-way's rowters won."] and voice.doubts == []
 
 
-def torch_like():
+class Row:
     """What the model returns: a tensor of one row."""
-    torch = pytest.importorskip("torch")
-    return torch.zeros(1, RATE)
+
+    def __init__(self, audio: np.ndarray):
+        self.audio = audio
+
+    def squeeze(self, _axis: int) -> "Row":
+        return self
+
+    def cpu(self) -> "Row":
+        return self
+
+    def numpy(self) -> np.ndarray:
+        return self.audio
+
+
+# All _say needs of torch, so its tests run where torch isn't installed
+FAKE_TORCH = SimpleNamespace(manual_seed=lambda seed: None, inference_mode=contextlib.nullcontext)
 
 
 def test_a_loud_line_is_turned_down(voice, tmp_path):
