@@ -68,7 +68,7 @@ TUNABLE = {
 
 
 class Understood(NoNulls):
-    kind: Literal["word", "setting", "note", "topic", "source", "fix", "code", "unclear"]
+    kind: Literal["word", "setting", "note", "topic", "source", "fix", "code", "chat", "unclear"]
     word: str = ""
     sound: str = ""
     setting: str = ""
@@ -125,6 +125,7 @@ def understand(
     llm: JSONGenerator,
     link: Link | None = None,
     video: VideoJob | None = None,
+    status: str = "",
 ) -> Understood:
     """What I meant, checked: a setting it may change, a word that was in my message."""
     settings = "\n".join(
@@ -148,6 +149,8 @@ def understand(
             else f"\nThe message has a link to an article on {domain(link.url)}: {shows}. "
             "If the owner wants a video about it, kind is source."
         )
+    if status:
+        context += f"\nWhat is going on with the channel right now, for chat:\n{status}"
     prompt = load_prompt(
         config.root, "inbox", niche=config.channel.channel.niche, message=message,
         context=context.strip(), settings=settings,

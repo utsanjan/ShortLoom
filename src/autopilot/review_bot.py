@@ -9,16 +9,19 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
+
 from autopilot import inbox
 from autopilot.config import Config
 from autopilot.errors import AutopilotError
-from autopilot.llm.base import JSONGenerator, build_client
+from autopilot.llm.base import JSONGenerator, build_client, load_prompt
 from autopilot.metadata import MAX_TITLE
 from autopilot.models import (
     Idea,
     JobStatus,
     Lesson,
     MusicTrack,
+    NoNulls,
     Story,
     StoryItem,
     StoryStatus,
@@ -179,6 +182,10 @@ A video with ⚠️ always waits for your tap, even with automatic mode on."""
 # /auto's modes and the buttons that switch to them.
 AUTO_BUTTONS = {"on": "🤖 Full autopilot", "approve": "✅ Auto-approve", "off": "✋ Turn off"}
 AUTO_LABELS = {"on": "full autopilot", "approve": "auto-approve", "off": "off"}
+
+
+class Chatter(NoNulls):
+    reply: str = Field("", max_length=300)
 
 
 @dataclass(frozen=True)
@@ -380,6 +387,23 @@ def shrink_for_telegram(video: Path, job: VideoJob) -> Path:
 
 
 class ReviewBot:
+    def say(self, text: str, buttons: Buttons | None = None, **options) -> int | None:
+        """Send a message with a line on top from my editor, in its own words each time."""
+        return self.bot.send_message(self._chat_line(text) + text, buttons, **options)
+
+    def _chat_line(self, message: str) -> str:
+        if self._quiet:
+            return ""
+        try:
+            niche = self.config.channel.channel.niche
+            prompt = load_prompt(self.config.root, "chatter", niche=niche, message=message)
+            line = " ".join(self.llm.generate_json(prompt, Chatter).reply.split())
+        except Exception as exc:  # the message matters more than the chat: send it plainly
+            log.warning("No chat line: %s", redact(str(exc))[:200])
+            self._quiet = True  # and don't keep waiting on it this run
+            return ""
+        return f"{line}\n" if line else ""
+
     def __init__(
         self, config: Config, state: State, bot: Telegram, llm: JSONGenerator | None = None
     ):
@@ -387,6 +411,7 @@ class ReviewBot:
         self.state = state
         self.bot = bot
         self._llm = llm  # made when a message needs it: most runs only read buttons
+        self._quiet = False  # the bot's AI failed this run, so messages go out plainly
 
     @property
     def llm(self) -> JSONGenerator:
@@ -431,16 +456,14 @@ class ReviewBot:
             status = job.status if job else "unknown"
             self.bot.answer_callback(action.callback_id, f"No longer in review ({status})")
             # The relay already showed the tap as done, so say what really happened.
-            self.bot.send_message(f"That video is no longer waiting for review ({status}).")
+            self.say(f"That video is no longer waiting for review ({status}).")
             return
         title = job.metadata.title if job.metadata else job.topic.title
         if action.kind == "title":
             self.state.bot.awaiting_title_for = job.id
             self.state.save_bot()
             self.bot.answer_callback(action.callback_id, "Send the new title")
-            self.bot.send_message(
-                f"Send me the new title for “{title}” (up to {MAX_TITLE} characters)."
-            )
+            self.say(f"Send me the new title for “{title}” (up to {MAX_TITLE} characters).")
             return
         if action.kind == "approve":
             job.approved, job.attempts, job.error = True, 0, None
@@ -457,7 +480,7 @@ class ReviewBot:
         if job.telegram_message_id:
             self.bot.set_buttons(job.telegram_message_id, None)
         undo = [[("↩️ Undo", f"cancel:{job.id}")]] if action.kind == "approve" else None
-        self.bot.send_message(reply, undo)
+        self.say(reply, undo)
 
     def _cancel(self, action: Action) -> None:
         """↩️ Undo on an approval, 🗑 Cancel on a scheduled upload: both stop it going out."""
@@ -472,13 +495,13 @@ class ReviewBot:
             job.approved = False
             self.state.save_job(job, JobStatus.IN_REVIEW)
             self.bot.answer_callback(action.callback_id, "Back in review")
-            self.bot.send_message(
+            self.say(
                 f"↩️ Undone. “{title}” is back in review, and won't go out unless you approve it.",
                 review_buttons(job.id),
             )
         elif job.cancel_requested or job.status == JobStatus.REJECTED:
             self.bot.answer_callback(action.callback_id, "Already cancelled")
-            self.bot.send_message(f"“{title}” is already cancelled.")
+            self.say(f"“{title}” is already cancelled.")
         elif (
             job.status == JobStatus.UPLOADED
             and job.youtube.publish_at is not None
@@ -487,9 +510,7 @@ class ReviewBot:
             job.cancel_requested = True
             self.state.save_job(job)
             self.bot.answer_callback(action.callback_id, "Cancelling")
-            self.bot.send_message(
-                f"🗑 Cancelling “{title}”. It comes down in a minute, before it goes live."
-            )
+            self.say(f"🗑 Cancelling “{title}”. It comes down in a minute, before it goes live.")
         else:
             self.bot.answer_callback(action.callback_id, "Too late to cancel")
             where = (
@@ -498,13 +519,13 @@ class ReviewBot:
                 if job.youtube.video_id
                 else ""
             )
-            self.bot.send_message(f"“{title}” is already live, so I can't take it back.{where}")
+            self.say(f"“{title}” is already live, so I can't take it back.{where}")
 
     def _retry(self, action: Action) -> None:
         job = self.state.job(action.value)
         if job is None or job.status != JobStatus.FAILED:
             self.bot.answer_callback(action.callback_id, "Nothing to retry")
-            self.bot.send_message("That video isn't failed anymore, so there's nothing to retry.")
+            self.say("That video isn't failed anymore, so there's nothing to retry.")
             return
         if re.search(GONE, job.error or "", re.IGNORECASE):
             job.approved = False  # the file has to be made again, and checked again
@@ -513,11 +534,11 @@ class ReviewBot:
         if action.message_id:
             self.bot.set_buttons(action.message_id, None)
         if job.status == JobStatus.APPROVED:
-            self.bot.send_message(f"🔁 Trying the upload of “{title_of(job)}” again.")
+            self.say(f"🔁 Trying the upload of “{title_of(job)}” again.")
             return
         self.state.bot.produce_requested = True
         self.state.save_bot()
-        self.bot.send_message(f"🔁 Trying “{title_of(job)}” again. I'll show you how it goes.")
+        self.say(f"🔁 Trying “{title_of(job)}” again. I'll show you how it goes.")
 
     def _auto(self, action: Action) -> None:
         """The button under /auto."""
@@ -567,7 +588,7 @@ class ReviewBot:
         story = self.state.story(story_id)
         if story is None or story.status not in (StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE):
             self.bot.answer_callback(action.callback_id, "That story is closed")
-            self.bot.send_message("That story is already closed, so the tap changed nothing.")
+            self.say("That story is already closed, so the tap changed nothing.")
             return
         if action.kind == "skipstory":
             self._close_card(story, StoryStatus.SKIPPED)
@@ -596,21 +617,21 @@ class ReviewBot:
         story.take = take
         self._close_card(story, StoryStatus.READY)
         self._request_run()
-        self.bot.send_message(f"🎬 Next up: {story.headline}\nYour take: {take}")
+        self.say(f"🎬 Next up: {story.headline}\nYour take: {take}")
 
     def _use_source(self, story: Story, url: str, publisher: str = "") -> None:
         story.source_url, story.publisher = url, publisher
         self._close_card(story, StoryStatus.RESOLVING)
         self._request_run()
-        self.bot.send_message(f"🔎 I'll read that and send you takes for: {story.headline}")
+        self.say(f"🔎 I'll read that and send you takes for: {story.headline}")
 
     def _story_reply(self, story: Story, text: str) -> None:
         if link := re.search(r"https?://[^\s<>]+", text):
             self._use_source(story, link.group(0))
         elif story.status == StoryStatus.NEEDS_SOURCE:
-            self.bot.send_message("I need a source first. Reply to the story with a link to one.")
+            self.say("I need a source first. Reply to the story with a link to one.")
         elif len(text.split()) < 3:
-            self.bot.send_message("Give me a full sentence, so the script can use it.")
+            self.say("Give me a full sentence, so the script can use it.")
         else:
             self._choose_take(story, " ".join(text.split()))
 
@@ -633,26 +654,26 @@ class ReviewBot:
             return
         title = " ".join(action.value.split())
         if len(title) > MAX_TITLE or re.search(r"[<>]", title):
-            self.bot.send_message(
+            self.say(
                 f"That title has {len(title)} characters. Use at most {MAX_TITLE}, without < or >."
             )
             return
         job.metadata.title = title
         self.state.bot.awaiting_title_for = None
         self.state.save_job(job)
-        self.bot.send_message(
+        self.say(
             f"✏️ New title: {title}\nApprove it here, or on the video above.",
             review_buttons(job.id),
         )
 
     def _idea(self, action: Action) -> None:
         if not action.value:
-            self.bot.send_message("That idea was empty. Try “idea: why lists aren't arrays”.")
+            self.say("That idea was empty. Try “idea: why lists aren't arrays”.")
             return
         self.state.ideas.append(Idea(text=action.value))
         self.state.save_ideas()
         waiting = sum(idea.status == "new" for idea in self.state.ideas)
-        self.bot.send_message(f"💡 Saved. Ideas waiting: {waiting}.")
+        self.say(f"💡 Saved. Ideas waiting: {waiting}.")
 
     def _voice(self, action: Action) -> None:
         waiting = [
@@ -661,15 +682,15 @@ class ReviewBot:
             if job.voice_mode == "own" and not job.voice_file_id
         ]
         if not waiting:
-            self.bot.send_message("No video is waiting for your voice right now.")
+            self.say("No video is waiting for your voice right now.")
             return
         waiting[0].voice_file_id = action.value
         self.state.save_job(waiting[0])
-        self.bot.send_message(f"🎙 Got it. I'll use this for “{waiting[0].topic.title}”.")
+        self.say(f"🎙 Got it. I'll use this for “{waiting[0].topic.title}”.")
 
     def _music(self, action: Action) -> None:
         if not action.value:
-            self.bot.send_message("That track is over 20 MB, the most a bot can download.")
+            self.say("That track is over 20 MB, the most a bot can download.")
             return
         library = self.state.bot.music
         if all(track.unique_id != action.unique_id for track in library):
@@ -677,13 +698,13 @@ class ReviewBot:
                 MusicTrack(file_id=action.value, unique_id=action.unique_id, title=action.extra)
             )
             self.state.save_bot()
-        self.bot.send_message(f"🎵 Music library: {len(library)} tracks.")
+        self.say(f"🎵 Music library: {len(library)} tracks.")
 
     def _video_link(self, action: Action) -> None:
         """In manual mode, my link tells the pipeline which video to fetch stats for. Any other
         YouTube link, or one with words around it, is a video like the ones I want."""
         if any(job.youtube.video_id == action.value for job in self.state.jobs):
-            self.bot.send_message("I already have that link.")
+            self.say("I already have that link.")
             return
         unlinked = [
             job
@@ -697,7 +718,7 @@ class ReviewBot:
         job.youtube.video_id = action.value
         self.state.save_job(job)
         title = job.metadata.title if job.metadata else job.topic.title
-        self.bot.send_message(f"🔗 Linked to “{title}”. I'll track its stats.")
+        self.say(f"🔗 Linked to “{title}”. I'll track its stats.")
 
     # Messages in my own words (inbox.py)
 
@@ -706,16 +727,16 @@ class ReviewBot:
         link = inbox.read_link(found.group(0)) if found else None
         words = inbox.LINK.sub("", text).split()
         if link and link.video and not link.seen and len(words) < 4:
-            self.bot.send_message(
+            self.say(
                 f"I can't see what's in that video: {domain(link.url)} hides it from bots. "
                 "Send the link again with a line about the story it tells."
             )
             return
         try:
-            answer = inbox.understand(text, self.config, self.llm, link, video)
+            answer = inbox.understand(text, self.config, self.llm, link, video, self.status_text())
         except AutopilotError as exc:
             log.warning("Could not understand a message: %s", exc)
-            self.bot.send_message(
+            self.say(
                 "I couldn't work that out just now. Try again later, or start with “idea:” "
                 "to save a topic."
             )
@@ -831,12 +852,12 @@ class ReviewBot:
         self.bot.answer_callback(action.callback_id, "Undone")
         if action.message_id:
             self.bot.set_buttons(action.message_id, None)
-        self.bot.send_message(f"↩️ Undone: {inbox.describe(lesson)}")
+        self.say(f"↩️ Undone: {inbox.describe(lesson)}")
 
     def _list_notes(self) -> None:
         lessons = self.state.bot.lessons[-20:]
         if not lessons:
-            self.bot.send_message(
+            self.say(
                 "I haven't learned anything from your messages yet. Tell me in your own words: "
                 "a word I say wrong, how videos should sound, or what to cover."
             )
@@ -846,21 +867,19 @@ class ReviewBot:
             [(f"✖ {number}", f"unlearn:{lesson.id}") for number, lesson in row]
             for row in _rows(list(enumerate(lessons, 1)), 5)
         ]
-        self.bot.send_message(
-            "What I learned, newest last. ✖ forgets one:\n" + "\n".join(lines), buttons
-        )
+        self.say("What I learned, newest last. ✖ forgets one:\n" + "\n".join(lines), buttons)
 
     # Commands
 
     def _command(self, name: str, extra: str = "") -> None:
         bot_state = self.state.bot
         if name == "status":
-            self.bot.send_message(self.status_text(), self.status_buttons())
+            self.say(self.status_text(), self.status_buttons())
         elif name == "stories":
             self._list_stories()
         elif name in ("pause", "resume"):
             bot_state.paused = name == "pause"
-            self.bot.send_message(
+            self.say(
                 "⏸ Paused. Nothing is produced or uploaded until /resume."
                 if bot_state.paused
                 else "▶️ Running again."
@@ -871,7 +890,7 @@ class ReviewBot:
             self._list_notes()
         elif name == "next":
             bot_state.produce_requested = True
-            self.bot.send_message("🎬 I'll make one now. It usually takes 10 to 20 minutes.")
+            self.say("🎬 I'll make one now. It usually takes 10 to 20 minutes.")
         else:  # /help, /start and anything I don't know
             self.bot.set_commands(COMMANDS)
             self.bot.send_message(HELP, keyboard=KEYBOARD)
@@ -881,7 +900,7 @@ class ReviewBot:
         """Point at each open story card, so a tap on the quote jumps to it."""
         stories = self.state.stories_with(StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE)
         if not stories:
-            self.bot.send_message("No story is waiting for you. New ones come with the next run.")
+            self.say("No story is waiting for you. New ones come with the next run.")
             return
         keep = timedelta(days=self.config.settings.stories.keep_days)
         for story in stories:
@@ -889,7 +908,7 @@ class ReviewBot:
             days = max(0, round(left / timedelta(days=1)))
             when = "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days"
             ask = "pick a take" if story.status == StoryStatus.WAITING else "send me a source"
-            self.bot.send_message(
+            self.say(
                 f"📰 {story.headline}\nTo use it, {ask}. It's dropped {when}.",
                 reply_to=story.message_id,
             )

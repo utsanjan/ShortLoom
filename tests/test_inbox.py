@@ -114,7 +114,8 @@ def test_an_article_becomes_a_story_to_read(review, state, bot, provider, monkey
 def test_a_video_the_bot_cant_see_needs_a_line_about_it(review, state, bot, provider, monkeypatch):
     monkeypatch.setattr(inbox, "read_link", lambda found: Link(found, True))
     send(review, bot, say("https://www.instagram.com/reel/abc/"))
-    assert "hides it from bots" in bot.messages[-1] and not provider.prompts
+    assert "hides it from bots" in bot.messages[-1]
+    assert not any('"title": "Understood"' in prompt for prompt in provider.prompts)
 
 
 def test_a_video_link_inspires_a_topic(review, state, bot, provider, monkeypatch):
@@ -250,3 +251,24 @@ def test_the_bot_chats_through_its_own_free_models_not_the_script_ones(config, m
     assert (
         url.startswith("https://models.github.ai/") and kw["json"]["model"] == "openai/gpt-4.1-mini"
     )
+
+
+def test_messages_open_with_a_line_from_my_editor(review, state, bot, provider):
+    provider.answers["Chatter"] = {"reply": "On it, boss."}
+    send(review, bot, say("/pause"))
+    assert bot.messages[-1].startswith("On it, boss.\n⏸ Paused.")
+
+
+def test_without_the_ai_messages_go_out_plainly_and_it_stops_asking(review, state, bot, provider):
+    from autopilot.errors import ProviderError
+
+    provider.answers["Chatter"] = [ProviderError("down")]
+    send(review, bot, say("/pause"), say("/resume", update_id=2))
+    assert bot.messages[-2].startswith("⏸ Paused.") and bot.messages[-1].startswith("▶️")
+    assert sum('"title": "Chatter"' in prompt for prompt in provider.prompts) == 1
+
+
+def test_hi_gets_a_reply(review, state, bot, provider):
+    provider.answers["Understood"] = {"kind": "chat", "reply": "Hey! Two videos are lined up."}
+    send(review, bot, say("Hi"))
+    assert bot.messages[-1] == "Hey! Two videos are lined up." and not state.bot.lessons
