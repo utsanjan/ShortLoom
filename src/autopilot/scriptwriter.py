@@ -18,6 +18,7 @@ from autopilot.facts import (
     unsupported_names,
     unsupported_numbers,
 )
+from autopilot.inbox import notes
 from autopilot.llm.base import JSONGenerator, bullets, load_prompt
 from autopilot.models import Graphic, Scene, Script, Story, VideoJob, VideoStats
 from autopilot.motion import MOTIONS
@@ -414,6 +415,7 @@ def plan_scenes(
     llm: JSONGenerator,
     job_id: str,
     recent: list[str] | None = None,
+    wishes: str = "",
 ) -> list[SceneDraft]:
     """What to show during each line. `recent` are the last videos' drawings, not to repeat."""
     numbered = [f"{number}. {line}" for number, line in enumerate(draft.lines, 1)]
@@ -430,6 +432,7 @@ def plan_scenes(
             if recent
             else ""
         ),
+        wishes=f"{wishes}\n" if wishes else "",
     )
 
     def check(board: Storyboard) -> list[str]:
@@ -449,6 +452,19 @@ def _takes(job: VideoJob, config: Config, state: State) -> list[str]:
         return [story.take]
     own_idea = [idea.text for idea in state.ideas if idea.id == job.topic.source_idea_id]
     return own_idea + config.channel.persona.opinions
+
+
+def _owner_notes(state: State, job: VideoJob) -> str:
+    """What I asked for in my messages, for every video, and for this one if I sent it back."""
+    text = ""
+    if wishes := notes(state.bot.lessons):
+        text = f"The owner's standing wishes for every video. Follow them:\n{bullets(wishes)}"
+    if job.fix:
+        text += (
+            "\nThe owner watched an earlier version of this video and asked for this change. "
+            f"This version must make it: {job.fix}"
+        )
+    return text.strip()
 
 
 def _lessons(state: State) -> str:
@@ -536,7 +552,7 @@ def write_script(
         max_words=word_range[1],
         takes=bullets(takes),
         recent_ctas=bullets(recent),
-        lessons=_lessons(state),
+        lessons="\n\n".join(filter(None, [_lessons(state), _owner_notes(state, job)])),
         facts=_facts(story),
         extra=extra,
     )
@@ -582,7 +598,10 @@ def write_script(
             doubts = doubts or [NOT_CHECKED]
         logger.info("The fact check left %d doubts", len(doubts))
 
-    scenes = plan_scenes(draft, story, config, llm, job.id, recent_drawings(state.jobs, job.id))
+    scenes = plan_scenes(
+        draft, story, config, llm, job.id, recent_drawings(state.jobs, job.id),
+        _owner_notes(state, job),
+    )  # fmt: skip
     spoken = " ".join([*draft.lines, draft.cta])
     known = f"{spoken} {story.source_text}" if story else spoken
     graphics = usable_graphics(scenes, spoken, story, job.id)

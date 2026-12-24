@@ -9,14 +9,18 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
+from autopilot import inbox
 from autopilot.config import Config
 from autopilot.errors import AutopilotError
+from autopilot.llm.base import JSONGenerator, build_client
 from autopilot.metadata import MAX_TITLE
 from autopilot.models import (
     Idea,
     JobStatus,
+    Lesson,
     MusicTrack,
     Story,
+    StoryItem,
     StoryStatus,
     VideoJob,
     now_utc,
@@ -28,6 +32,7 @@ from autopilot.stories import article_to_use
 from autopilot.telegram import MAX_UPLOAD, Buttons, Keyboard, Telegram
 from autopilot.utils.ffmpeg import run_ffmpeg
 from autopilot.utils.logging import redact
+from autopilot.web import domain
 
 log = logging.getLogger(__name__)
 
@@ -40,11 +45,11 @@ YOUTUBE_LINK = re.compile(
 Kind = Literal[
     "approve", "regen", "title", "reject",
     "command", "idea", "voice", "music", "video_link", "text",
-    "take", "skipstory", "usearticle", "auto", "cancel", "retry", "menu",
+    "take", "skipstory", "usearticle", "auto", "cancel", "retry", "menu", "unlearn",
 ]  # fmt: skip
 BUTTON_KINDS = ("approve", "regen", "title", "reject")
 STORY_KINDS = ("take", "skipstory", "usearticle")
-OTHER_TAPS = ("auto", "cancel", "retry", "menu")
+OTHER_TAPS = ("auto", "cancel", "retry", "menu", "unlearn")
 # Shown in Telegram's "/" menu. /help explains the rest.
 COMMANDS = [
     ("help", "How to use me"),
@@ -52,6 +57,7 @@ COMMANDS = [
     ("stories", "Stories waiting for a take"),
     ("auto", "Full autopilot, auto-approve or off"),
     ("next", "Make a video now"),
+    ("notes", "What I learned from your messages"),
     ("pause", "Stop making and uploading"),
     ("resume", "Start again"),
 ]
@@ -150,14 +156,23 @@ COMMANDS
   /auto approve: you pick the takes, finished videos go out by themselves.
   /auto off: you pick and approve everything.
 /next: make a video now
+/notes: what I learned from your messages, to undo any of it
 /pause, /resume: stop or restart making and uploading
 /help: this guide
 
 MESSAGES
+Write to me in your own words, and I learn it for every later video:
+• A word said wrong: “Huawei sounds wrong, say Wah-way”. The next run sends how it sounds.
+• How videos sound: “the music is too loud”, “a little deeper voice”.
+• A wish for scripts and pictures: “use more maps”, “never open with a question”.
+• A topic: “do a story on the Jamtara phishing gang”.
+• A link to a video like the ones you want, or to an article to tell.
+• A reply to a video in review: what to fix. I remake it.
+Each comes with ↩️ Undo. Captions, colors and new kinds of video need a change to my code.
 • idea: your topic. I make it before the stories.
 • An audio file of up to 20 MB: added to the music.
 • A voice note: used as the voiceover, if your voice mode is "own".
-• A YouTube link: in manual mode, links your upload to its stats.
+• A bare YouTube link: in manual mode, links your upload to its stats.
 
 A video with ⚠️ always waits for your tap, even with automatic mode on."""
 
@@ -223,7 +238,8 @@ def parse_update(update: dict, chat_id: str) -> Action | None:
     if match := re.match(r"idea\s*:\s*(.*)", text, re.IGNORECASE | re.DOTALL):
         return Action("idea", match.group(1).strip())
     if match := YOUTUBE_LINK.search(text):
-        return Action("video_link", match.group(1))
+        words = re.sub(r"https?://\S+", "", text).split()
+        return Action("video_link", match.group(1), extra=text if words else "")
     reply_to = (message.get("reply_to_message") or {}).get("message_id")
     return Action("text", text, reply_to=reply_to)
 
@@ -364,10 +380,19 @@ def shrink_for_telegram(video: Path, job: VideoJob) -> Path:
 
 
 class ReviewBot:
-    def __init__(self, config: Config, state: State, bot: Telegram):
+    def __init__(
+        self, config: Config, state: State, bot: Telegram, llm: JSONGenerator | None = None
+    ):
         self.config = config
         self.state = state
         self.bot = bot
+        self._llm = llm  # made when a message needs it: most runs only read buttons
+
+    @property
+    def llm(self) -> JSONGenerator:
+        if self._llm is None:
+            self._llm = build_client(self.config.settings.llm, for_bot=True)
+        return self._llm
 
     def poll(self) -> int:
         """Handle everything that arrived since the last run."""
@@ -599,10 +624,12 @@ class ReviewBot:
         job = self.state.job(self.state.bot.awaiting_title_for or "")
         if job is None or job.metadata is None or job.status != JobStatus.IN_REVIEW:
             self.state.bot.awaiting_title_for = None
-            self.bot.send_message(
-                "I didn't understand that. Start a message with “idea:” to save a topic, "
-                "reply to a story card, or send /help to see everything I can do."
-            )
+            replied = [
+                job
+                for job in self.state.with_status(JobStatus.IN_REVIEW)
+                if action.reply_to and job.telegram_message_id == action.reply_to
+            ]
+            self._inbox(action.value, replied[0] if replied else None)
             return
         title = " ".join(action.value.split())
         if len(title) > MAX_TITLE or re.search(r"[<>]", title):
@@ -653,7 +680,8 @@ class ReviewBot:
         self.bot.send_message(f"🎵 Music library: {len(library)} tracks.")
 
     def _video_link(self, action: Action) -> None:
-        """In manual mode, my link tells the pipeline which video to fetch stats for."""
+        """In manual mode, my link tells the pipeline which video to fetch stats for. Any other
+        YouTube link, or one with words around it, is a video like the ones I want."""
         if any(job.youtube.video_id == action.value for job in self.state.jobs):
             self.bot.send_message("I already have that link.")
             return
@@ -662,14 +690,165 @@ class ReviewBot:
             for job in self.state.with_status(JobStatus.UPLOADED, JobStatus.PUBLISHED)
             if not job.youtube.video_id
         ]
-        if not unlinked:
-            self.bot.send_message("No uploaded video is missing a link.")
+        if not unlinked or action.extra:
+            self._inbox(action.extra or f"https://youtu.be/{action.value}")
             return
         job = unlinked[0]
         job.youtube.video_id = action.value
         self.state.save_job(job)
         title = job.metadata.title if job.metadata else job.topic.title
         self.bot.send_message(f"🔗 Linked to “{title}”. I'll track its stats.")
+
+    # Messages in my own words (inbox.py)
+
+    def _inbox(self, text: str, video: VideoJob | None = None) -> None:
+        found = inbox.LINK.search(text)
+        link = inbox.read_link(found.group(0)) if found else None
+        words = inbox.LINK.sub("", text).split()
+        if link and link.video and not link.seen and len(words) < 4:
+            self.bot.send_message(
+                f"I can't see what's in that video: {domain(link.url)} hides it from bots. "
+                "Send the link again with a line about the story it tells."
+            )
+            return
+        try:
+            answer = inbox.understand(text, self.config, self.llm, link, video)
+        except AutopilotError as exc:
+            log.warning("Could not understand a message: %s", exc)
+            self.bot.send_message(
+                "I couldn't work that out just now. Try again later, or start with “idea:” "
+                "to save a topic."
+            )
+            return
+        self._learn(answer, text, link, video)
+
+    def _learn(
+        self,
+        answer: inbox.Understood,
+        text: str,
+        link: inbox.Link | None,
+        video: VideoJob | None,
+    ) -> None:
+        said, chat = inbox.shorten(text), answer.reply.strip()
+
+        def tell(fact: str) -> str:
+            """The coworker's reply, then exactly what changed."""
+            return f"{chat}\n{fact}" if chat else fact
+
+        lesson: Lesson | None = None
+        if answer.kind == "word":
+            lesson = Lesson(
+                kind="word", said=said, word=answer.word.strip(), sound=answer.sound.strip()
+            )
+            fact = (
+                f"🗣 From now on I say “{lesson.word}” like “{lesson.sound}”. "
+                "The next run sends you how it sounds."
+            )
+            if video is not None:
+                self._redo_voice(video)
+                fact += f" I'll also remake the voice of “{title_of(video)}”."
+            reply = tell(fact)
+        elif answer.kind == "setting":
+            tune = inbox.TUNABLE[answer.setting]
+            before = tune.value(inbox.with_lessons(self.config, self.state.bot.lessons))
+            value = float(tune.clamp(answer.value or 0, self.config))
+            lesson = Lesson(kind="setting", said=said, setting=answer.setting, value=value)
+            was = inbox.shown(before)
+            reply = tell(f"{inbox.describe(lesson)} (was {was}), from the next video.")
+        elif answer.kind == "note":
+            lesson = Lesson(kind="note", said=said, note=answer.text.strip())
+            reply = tell(f"📝 Every later video: {lesson.note}")
+        elif answer.kind == "topic":
+            idea = Idea(text=answer.text.strip())
+            self.state.ideas.append(idea)
+            self.state.save_ideas()
+            lesson = Lesson(kind="topic", said=said, note=idea.text, idea_id=idea.id)
+            waiting = sum(idea.status == "new" for idea in self.state.ideas)
+            reply = tell(f"💡 {idea.text}. Ideas waiting: {waiting}, made before the stories.")
+        elif answer.kind == "source" and link is not None:
+            story = self._story_from(link, answer.text)
+            lesson = Lesson(kind="source", said=said, note=story.headline, story_id=story.id)
+            reply = tell(f"🔎 I'll read it and send you takes for: {story.headline}")
+        elif answer.kind == "fix" and video is not None:
+            video.fix = answer.text.strip()
+            self.state.save_job(video, JobStatus.REGENERATE)
+            if video.telegram_message_id:
+                self.bot.set_buttons(video.telegram_message_id, None)
+            self._request_run()
+            reply = tell(f"🔁 Remaking “{title_of(video)}” with this fixed: {video.fix}")
+        elif answer.kind == "code":
+            reply = tell(
+                "🛠 That needs a change to ShortLoom's code, so I can't do it from Telegram."
+            )
+        else:
+            reply = chat or "I didn't get that one. Send /help to see what I can do."
+        if lesson is None:
+            self.bot.send_message(reply)
+            return
+        lessons = self.state.bot.lessons
+        lessons.append(lesson)
+        del lessons[: max(len(lessons) - inbox.MAX_LESSONS, 0)]
+        self.state.save_bot()
+        self.bot.send_message(reply, [[("↩️ Undo", f"unlearn:{lesson.id}")]])
+
+    def _story_from(self, link: inbox.Link, why: str) -> Story:
+        """An article I sent: the next run reads it and sends me takes, as with any story."""
+        headline = link.title or domain(link.url)
+        item = StoryItem(source=domain(link.url), title=headline, url=link.url, summary=link.about)
+        story = Story(
+            headline=headline, why=why, items=[item], source_url=link.url,
+            publisher=domain(link.url), status=StoryStatus.RESOLVING,
+        )  # fmt: skip
+        self.state.stories.append(story)
+        self.state.save_stories()
+        self._request_run()
+        return story
+
+    def _redo_voice(self, job: VideoJob) -> None:
+        """Read the same script again, with what I just taught it."""
+        job.voice_path, job.words, job.voice_warning, job.voice_note = None, [], "", ""
+        job.video_path, job.approved = None, False
+        self.state.save_job(job, JobStatus.SCRIPTED)
+        if job.telegram_message_id:
+            self.bot.set_buttons(job.telegram_message_id, None)
+        self._request_run()
+
+    def _unlearn(self, action: Action) -> None:
+        lessons = self.state.bot.lessons
+        lesson = next((lesson for lesson in lessons if lesson.id == action.value), None)
+        if lesson is None:
+            self.bot.answer_callback(action.callback_id, "Already undone")
+            return
+        lessons.remove(lesson)
+        for idea in self.state.ideas:
+            if idea.id == lesson.idea_id and idea.status == "new":
+                idea.status = "skipped"
+                self.state.save_ideas()
+        story = self.state.story(lesson.story_id) if lesson.story_id else None
+        if story and story.status not in (StoryStatus.READY, StoryStatus.USED):
+            self._close_card(story, StoryStatus.SKIPPED)
+        self.state.save_bot()
+        self.bot.answer_callback(action.callback_id, "Undone")
+        if action.message_id:
+            self.bot.set_buttons(action.message_id, None)
+        self.bot.send_message(f"↩️ Undone: {inbox.describe(lesson)}")
+
+    def _list_notes(self) -> None:
+        lessons = self.state.bot.lessons[-20:]
+        if not lessons:
+            self.bot.send_message(
+                "I haven't learned anything from your messages yet. Tell me in your own words: "
+                "a word I say wrong, how videos should sound, or what to cover."
+            )
+            return
+        lines = [f"{number}. {inbox.describe(lesson)}" for number, lesson in enumerate(lessons, 1)]
+        buttons = [
+            [(f"✖ {number}", f"unlearn:{lesson.id}") for number, lesson in row]
+            for row in _rows(list(enumerate(lessons, 1)), 5)
+        ]
+        self.bot.send_message(
+            "What I learned, newest last. ✖ forgets one:\n" + "\n".join(lines), buttons
+        )
 
     # Commands
 
@@ -688,6 +867,8 @@ class ReviewBot:
             )
         elif name == "auto":
             self._set_auto(extra)
+        elif name == "notes":
+            self._list_notes()
         elif name == "next":
             bot_state.produce_requested = True
             self.bot.send_message("🎬 I'll make one now. It usually takes 10 to 20 minutes.")
@@ -790,3 +971,7 @@ class ReviewBot:
                 f"💡 {ideas} saved {'idea' if ideas == 1 else 'ideas'} come before the stories.",
             ]
         return "\n".join(lines)
+
+
+def _rows(items: list, size: int) -> list[list]:
+    return [items[i : i + size] for i in range(0, len(items), size)]

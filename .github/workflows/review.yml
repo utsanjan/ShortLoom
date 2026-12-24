@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write # pushes the encrypted state branch
   actions: write # reads artifacts, and starts the produce workflow for /next
+  models: read # the bot's own free AI (GitHub Models), for my messages in my own words
 
 concurrency:
   group: autopilot

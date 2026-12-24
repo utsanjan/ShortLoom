@@ -39,7 +39,8 @@ from autopilot.scriptwriter import (
 from autopilot.state import State
 from autopilot.telegram import Telegram
 from autopilot.transcribe import align, match_ratio, scene_boundaries, transcribe
-from autopilot.utils.logging import for_job
+from autopilot.utils.ffmpeg import run_ffmpeg
+from autopilot.utils.logging import for_job, redact
 from autopilot.utils.retry import download
 from autopilot.voice.base import SpeechSynthesizer, VoiceTrack
 from autopilot.voice.own_voice import clean_recording
@@ -110,6 +111,35 @@ class Pipeline:
             )
             for job in self.state.jobs
         )
+
+    def send_word_samples(self) -> None:
+        """Let me hear each word I taught it in a message, the way the videos will say it now."""
+        waiting = [lesson for lesson in self.state.bot.lessons if lesson.kind == "word"]
+        waiting = [lesson for lesson in waiting if not lesson.sampled]
+        if not waiting or self.bot is None or getattr(self.bot, "dry_run", False):
+            return
+        folder = self.config.output_dir / "samples"
+        folder.mkdir(parents=True, exist_ok=True)
+        for lesson in waiting:
+            line = f"{lesson.word}. This is how I say {lesson.word} now."
+            spoken, sent = folder / f"{lesson.id}.wav", folder / f"{lesson.id}.m4a"
+            try:
+                track = self.voice.synthesize([line], spoken, f"word-{lesson.id}")
+                run_ffmpeg(["-i", str(track.path), "-c:a", "aac", "-b:a", "96k", str(sent)])
+                self.bot.send_audio(
+                    sent,
+                    f"🗣 “{lesson.word}”, said like “{lesson.sound}”. Still wrong? Tell me how "
+                    "it should sound.",
+                    [[("↩️ Undo", f"unlearn:{lesson.id}")]],
+                )
+            except Exception as exc:  # the videos matter more: try again next run
+                log.warning("Could not send how a word sounds: %s", redact(str(exc)))
+                continue
+            finally:
+                spoken.unlink(missing_ok=True)
+                sent.unlink(missing_ok=True)
+            lesson.sampled = True
+        self.state.save_bot()
 
     def produce(self, stop_after: Stage = "review", count: int | None = None) -> list[VideoJob]:
         """Finish interrupted jobs first, then start new ones until enough are queued."""
@@ -214,16 +244,18 @@ class Pipeline:
         return JobStatus.IDEA if index == 0 else DONE_AFTER[STAGES[index - 1]]
 
     def _reset_for_regeneration(self, job: VideoJob) -> None:
-        job.format_id, job.style_id = choose_format_and_style(
-            self.config,
-            self.state,
-            self.rng,
-            exclude_format=job.format_id,
-            story=self.state.story(job.topic.story_id),
-        )
+        """🔁 Regenerate makes it in another format; a fix I sent keeps the format and makes it."""
+        if not job.fix:
+            job.format_id, job.style_id = choose_format_and_style(
+                self.config,
+                self.state,
+                self.rng,
+                exclude_format=job.format_id,
+                story=self.state.story(job.topic.story_id),
+            )
         fresh = VideoJob(
             id=job.id, created_at=job.created_at, topic=job.topic, format_id=job.format_id,
-            style_id=job.style_id, voice_mode=self.config.channel.persona.voice_mode,
+            style_id=job.style_id, voice_mode=self.config.channel.persona.voice_mode, fix=job.fix,
         )  # fmt: skip
         for name in VideoJob.model_fields:
             setattr(job, name, getattr(fresh, name))

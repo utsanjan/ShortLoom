@@ -153,13 +153,18 @@ class AudioSettings(Strict):
 
 
 class LLMChoice(Strict):
-    provider: Literal["gemini", "groq"]
+    provider: Literal["gemini", "groq", "github"]
     model: str
     writes: bool = True  # good enough for scripts. The others only help out
 
 
 class LLMSettings(Strict):
     models: list[LLMChoice] = Field(min_length=1)  # tried in this order
+    # The bot's own, for my messages in Telegram, so chatting never uses up the script models
+    bot: list[LLMChoice] = [
+        LLMChoice(provider="github", model="openai/gpt-4.1-mini"),
+        LLMChoice(provider="github", model="deepseek/deepseek-v3-0324"),
+    ]
 
 
 class WhisperSettings(Strict):

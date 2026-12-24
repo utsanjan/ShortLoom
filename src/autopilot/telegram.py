@@ -143,6 +143,16 @@ class Telegram:
 
         return with_retry(call, what="Telegram video", attempts=3)
 
+    def send_audio(self, path: Path, caption: str, buttons: Buttons | None = None) -> None:
+        if self.dry_run:
+            log.info("Dry run: would send %s to Telegram", path.name)
+            return
+        data = {"chat_id": self.chat_id, "caption": _clip(caption, MAX_CAPTION)}
+        if buttons:
+            data["reply_markup"] = json.dumps(_markup(buttons))
+        with path.open("rb") as handle:
+            self.call("sendAudio", data=data, files={"audio": (path.name, handle, "audio/mp4")})
+
     def get_updates(self, offset: int) -> list[dict]:
         """Updates from `offset` on. Asking for them confirms the ones before it."""
         if self.relay:

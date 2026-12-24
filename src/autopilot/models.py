@@ -203,6 +203,7 @@ class VideoJob(BaseModel):
     approved: bool = False
     cancel_requested: bool = False  # I tapped Cancel; upload-due takes it down
     warnings: list[str] = []  # things for me to check before approving
+    fix: str = ""  # what I asked to change when I replied to its video; the redo fixes it
     attempts: int = 0
     error: str | None = None
 
@@ -257,6 +258,23 @@ class MusicTrack(BaseModel):
     title: str
 
 
+class Lesson(BaseModel):
+    """Something I taught the bot in a message, used by every later video until I undo it."""
+
+    id: str = Field(default_factory=short_id)
+    at: datetime = Field(default_factory=now_utc)
+    kind: Literal["word", "setting", "note", "topic", "source"]
+    said: str  # my message, shortened, so /notes shows where it came from
+    word: str = ""  # word: said wrong, and how it should sound
+    sound: str = ""
+    sampled: bool = False  # the next video run sent me how it sounds now
+    setting: str = ""  # setting: one of inbox.TUNABLE, and its new value
+    value: float | None = None
+    note: str = ""  # note: a standing instruction for scripts and pictures
+    idea_id: str = ""  # topic: the idea it added
+    story_id: str = ""  # source: the story it added
+
+
 class BotState(BaseModel):
     offset: int = 0
     paused: bool = False
@@ -269,6 +287,7 @@ class BotState(BaseModel):
     told: list[str] = []  # problems I was already told about, so I hear each only once
     playlists: dict[str, str] = {}  # playlist ids by title, so uploads look each up only once
     music: list[MusicTrack] = []
+    lessons: list[Lesson] = []  # what I taught it in messages (inbox.py)
 
     @property
     def skips_review(self) -> bool:

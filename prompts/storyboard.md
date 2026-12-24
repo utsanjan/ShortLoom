@@ -13,7 +13,7 @@ Return scenes: exactly $count, one for each numbered line, in order. Each has:
 - graphic: an animated graphic that replaces the picture in this scene, or null
 
 $recent
-Graphics:
+${wishes}Graphics:
 Use one wherever a fact is clearer seen than heard: a key number, a change, steps or dates. Aim for 2 per video, 3 at most. Never in the first or last scene, or the same kind in two scenes in a row. Show what the line says, in everyday words and sentence case, with no emoji. Set unused fields to "" or [].
 - number: value is the figure with its unit, at most 12 characters, such as "₹4,999" or "31%". title says what it counts, at most 50 characters.
 - compare: exactly 2 items. label names each side, at most 20 characters. detail is its figure or word, at most 16 characters. title is optional.

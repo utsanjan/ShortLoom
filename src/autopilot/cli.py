@@ -12,6 +12,7 @@ from autopilot import config as cfg
 from autopilot import github, illustrate, meta, sealing, youtube
 from autopilot.analytics import run_analytics
 from autopilot.errors import AutopilotError, ConfigError
+from autopilot.inbox import with_lessons
 from autopilot.llm.base import build_client
 from autopilot.models import JobStatus, StoryStatus
 from autopilot.pipeline import STAGES, Pipeline
@@ -39,6 +40,7 @@ def _telegram(dry_run: bool) -> Telegram | None:
 
 
 def _pipeline(config: cfg.Config, state: State, dry_run: bool) -> Pipeline:
+    config = with_lessons(config, state.bot.lessons)  # what my messages taught it
     return Pipeline(
         config,
         state,
@@ -243,6 +245,8 @@ def cmd_produce(args: argparse.Namespace) -> int:
     if args.dry_run and stop == "review":
         raise ConfigError("--dry-run never sends to Telegram; use --stop-after render or earlier")
     count = args.count or (1 if args.dry_run else None)
+    if stop == "review":
+        pipeline.send_word_samples()
     open_stories = state.stories_with(StoryStatus.WAITING, StoryStatus.READY)
     stories_on = config.settings.stories.enabled and stop == "review" and not state.bot.paused
     if state.bot.auto and stories_on and not open_stories:

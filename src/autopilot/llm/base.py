@@ -124,11 +124,14 @@ class LLMClient:
         raise LLMError(f"no valid answer in {MAX_TRIES} tries ({'; '.join(problems[:3])})")
 
 
-def build_client(settings: LLMSettings) -> LLMClient:
+def build_client(settings: LLMSettings, for_bot: bool = False) -> LLMClient:
     from autopilot.llm.gemini import GeminiProvider
+    from autopilot.llm.github_models import GitHubModelsProvider
     from autopilot.llm.groq import GroqProvider
 
-    classes = {"gemini": GeminiProvider, "groq": GroqProvider}
+    classes = {"gemini": GeminiProvider, "groq": GroqProvider, "github": GitHubModelsProvider}
+    if for_bot:
+        return LLMClient([classes[choice.provider](choice.model) for choice in settings.bot])
 
     def make(choice: LLMChoice) -> LLMProvider:
         return classes[choice.provider](choice.model)
