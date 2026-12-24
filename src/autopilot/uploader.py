@@ -66,24 +66,26 @@ def _error_reason(exc: Any) -> str:
         return ""
 
 
-def _guard(call: Any, what: str, job_id: str) -> Any:
-    """Run a Google API call with retries, translating its errors."""
+def _once(call: Any, what: str) -> Any:
+    """Run a Google API call once, translating its errors."""
     from googleapiclient.errors import HttpError
 
-    def attempt() -> Any:
-        try:
-            return call()
-        except HttpError as exc:
-            reason = _error_reason(exc)
-            if reason in QUOTA_REASONS:
-                raise QuotaExceeded(f"YouTube quota used up ({reason})") from exc
-            if exc.resp.status >= 500 or exc.resp.status == 429:
-                raise RetryableError(f"HTTP {exc.resp.status} {reason}") from exc
-            raise ProviderError(f"{what} failed: {reason or exc.reason}") from exc
-        except OSError as exc:  # dropped connections and timeouts
-            raise RetryableError(str(exc)) from exc
+    try:
+        return call()
+    except HttpError as exc:
+        reason = _error_reason(exc)
+        if reason in QUOTA_REASONS:
+            raise QuotaExceeded(f"YouTube quota used up ({reason})") from exc
+        if exc.resp.status >= 500 or exc.resp.status == 429:
+            raise RetryableError(f"HTTP {exc.resp.status} {reason}") from exc
+        raise ProviderError(f"{what} failed: {reason or exc.reason}") from exc
+    except OSError as exc:  # dropped connections and timeouts
+        raise RetryableError(str(exc)) from exc
 
-    return with_retry(attempt, what=what, job_id=job_id, attempts=5)
+
+def _guard(call: Any, what: str, job_id: str) -> Any:
+    """Run a Google API call with retries, translating its errors."""
+    return with_retry(lambda: _once(call, what), what=what, job_id=job_id, attempts=5)
 
 
 def find_existing(api: Any, title: str, job_id: str) -> str | None:
@@ -128,6 +130,139 @@ def upload_video(api: Any, video: Path, body: dict, job_id: str) -> str:
     while response is None:  # each retry resumes from the last chunk YouTube confirmed
         _, response = _guard(insert.next_chunk, "YouTube upload", job_id)
     return response["id"]
+
+
+def _find_playlist(api: Any, title: str) -> str | None:
+    """The channel's own playlist with exactly this title. 1 unit of quota for every 50."""
+    page = None
+    while True:
+        request = api.playlists().list(part="snippet", mine=True, maxResults=50, pageToken=page)
+        answer = request.execute()
+        for item in answer.get("items", []):
+            if item["snippet"]["title"] == title:
+                return item["id"]
+        if not (page := answer.get("nextPageToken")):
+            return None
+
+
+def find_or_make_playlist(api: Any, title: str, description: str) -> str:
+    """The id of the channel's playlist with this title, made public if there's none (50 units).
+    One try, so a failed call never makes a second playlist: the next run looks again first."""
+    if found := _once(lambda: _find_playlist(api, title), "YouTube playlist"):
+        return found
+    body = {
+        "snippet": {"title": title, "description": description},
+        "status": {"privacyStatus": "public"},  # YouTube makes it private otherwise
+    }
+    request = api.playlists().insert(part="snippet,status", body=body)
+    return _once(request.execute, "YouTube playlist")["id"]
+
+
+def _already_in(api: Any, playlist_id: str, video_id: str) -> bool:
+    """Whether an earlier try added it after all, its answer lost (1 unit)."""
+    request = api.playlistItems().list(part="id", playlistId=playlist_id, videoId=video_id)
+    return bool(request.execute().get("items"))
+
+
+def put_first(api: Any, playlist_id: str, video_id: str, check: bool = False) -> bool:
+    """Add the video at the top of a playlist, newest first (50 units). One try, so it's never
+    added twice; with check, it looks first whether an earlier try did. False if the playlist is
+    gone."""
+    from googleapiclient.errors import HttpError
+
+    item = {"playlistId": playlist_id, "resourceId": {"kind": "youtube#video", "videoId": video_id}}
+
+    def insert(snippet: dict) -> None:
+        api.playlistItems().insert(part="snippet", body={"snippet": snippet}).execute()
+
+    def attempt() -> bool:
+        try:
+            if check and _already_in(api, playlist_id, video_id):
+                return True
+            insert({**item, "position": 0})
+        except HttpError as exc:
+            if _error_reason(exc) == "playlistNotFound":
+                return False
+            if _error_reason(exc) != "manualSortRequired":
+                raise
+            insert(item)  # it's sorted by date or popularity, so YouTube picks the place
+        return True
+
+    return _once(attempt, "YouTube playlist")
+
+
+def _description(config: Config) -> str:
+    """One sentence for a new playlist: the channel's niche."""
+    niche = config.channel.channel.niche.strip()
+    sentence = niche[:1].upper() + niche[1:]
+    return sentence if sentence.endswith((".", "!", "?")) else f"{sentence}."
+
+
+def _fill_playlist(api: Any, title: str, job: VideoJob, config: Config, state: State) -> None:
+    assert job.youtube.video_id
+    video, known = job.youtube.video_id, state.bot.playlists.get(title)
+    check = job.youtube.playlist_attempts > 0
+    if known and put_first(api, known, video, check):
+        return
+    # None is remembered yet, or it was deleted: look for one with this title, or make it, once.
+    state.bot.playlists[title] = find_or_make_playlist(api, title, _description(config))
+    state.save_bot()
+    if not put_first(api, state.bot.playlists[title], video, check):
+        raise ProviderError("YouTube can't find the playlist")
+
+
+PLAYLIST_TRIES = 3
+RETRY_AFTER = timedelta(minutes=10)  # so a failure isn't tried again in the same run
+
+
+def add_to_playlist(job: VideoJob, config: Config, state: State, bot: Telegram) -> bool:
+    """Put an upload first in the playlist named in channel.yaml, if there is one: about 50 of the
+    10,000 units of quota a day. The upload stands whatever happens; a failure is tried again on
+    the next runs, and I'm told once if it keeps failing. True if it's in."""
+    info, title = job.youtube, config.channel.channel.playlist.strip()
+    if (
+        not (title and info.video_id)
+        or info.in_playlist
+        or info.playlist_attempts >= PLAYLIST_TRIES
+    ):
+        return False
+    signed_in = False
+    try:
+        api = youtube.playlist_api()
+        signed_in = True
+        _fill_playlist(api, title, job, config, state)
+    except Exception as exc:  # the upload is saved, and the next ones must still go out
+        for_job(log, job.id).warning("Couldn't add it to the YouTube playlist: %s", exc)
+        info.playlist_attempts += 1
+        state.save_job(job)
+        # A sign-in without the permission needs the owner now; other failures may pass
+        if not signed_in or info.playlist_attempts >= PLAYLIST_TRIES:
+            text = (
+                f"⚠️ A new video is uploaded, but I couldn't add it to your YouTube playlist: {exc}"
+            )
+            meta.tell_once(state, bot, "youtube_playlist", text)
+        return False
+    info.in_playlist = True
+    state.save_job(job)
+    meta.solved(state, "youtube_playlist")
+    return True
+
+
+def playlist_due(config: Config, state: State, bot: Telegram, now: datetime | None = None) -> int:
+    """Try again to add uploads that missed the playlist, from the run after their upload on.
+    Returns how many went in."""
+    now = now or now_utc()
+    if upload_mode() != "api" or state.bot.paused:
+        return 0
+    done = 0
+    for job in state.with_status(JobStatus.UPLOADED, JobStatus.PUBLISHED):
+        info = job.youtube
+        if not info.playlist_attempts or (
+            info.uploaded_at and now < info.uploaded_at + RETRY_AFTER
+        ):
+            continue
+        done += add_to_playlist(job, config, state, bot)
+    return done
 
 
 def locate_video(job: VideoJob, config: Config) -> Path:
@@ -332,4 +467,5 @@ def upload_due(config: Config, state: State, bot: Telegram, dry_run: bool = Fals
                 )
             except AutopilotError as exc:  # the upload itself is already done and saved
                 logger.warning("Could not send the upload notice: %s", exc)
+            add_to_playlist(job, config, state, bot)
     return done

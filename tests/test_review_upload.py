@@ -1,3 +1,4 @@
+import itertools
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ from googleapiclient.errors import HttpError
 
 from autopilot import analytics, uploader, youtube
 from autopilot.analytics import biggest_drop, score, summary_text
-from autopilot.config import Schedule
+from autopilot.config import Channel, Schedule
 from autopilot.errors import ConfigError, ProviderError, QuotaExceeded
 from autopilot.models import JobStatus, SocialPost, YouTubeInfo, now_utc
 from autopilot.review_bot import Action, ReviewBot, parse_update
@@ -646,3 +647,236 @@ def test_an_unverified_channel_is_told_once(make_job, config, state, bot, monkey
             uploader.cover_due(config, state, bot, lambda job, config: tmp_path / "v.mp4")
         assert state.job(job.id).youtube.cover_attempts == uploader.COVER_TRIES
     assert sum("verified channels" in m for m in bot.messages) == 1
+
+
+QUOTA = {
+    "playlists.list": 1,
+    "playlists.insert": 50,
+    "playlistItems.list": 1,
+    "playlistItems.insert": 50,
+}
+
+
+class FakeYouTube:
+    """A channel's playlists, answered the way YouTube's API client answers."""
+
+    def __init__(self):
+        self.lists: dict[str, dict] = {}  # id: title, videos and the body it was made with
+        self.calls: list[str] = []
+        self.by_date = False  # sorted by date or popularity, which refuses a position
+        self.made = 0
+        self.lose_answer: set[str] = set()  # calls that work once, but whose answer is lost
+
+    @property
+    def units(self) -> int:
+        return sum(QUOTA[name] for name in self.calls)
+
+    def playlists(self):
+        return SimpleNamespace(list=self._list, insert=self._make)
+
+    def playlistItems(self):
+        return SimpleNamespace(insert=self._add, list=self._items)
+
+    def _request(self, name, answer):
+        def execute():
+            self.calls.append(name)
+            found = answer()
+            if name in self.lose_answer:
+                self.lose_answer.discard(name)
+                raise http_error(503, "backendError")
+            return found
+
+        return SimpleNamespace(execute=execute)
+
+    def _list(self, part, mine, maxResults, pageToken=None):
+        def answer():  # two a page, so the tests turn pages
+            start = int(pageToken or 0)
+            titles = [(k, self.lists[k]["title"]) for k in list(self.lists)[start : start + 2]]
+            page = {"items": [{"id": k, "snippet": {"title": t}} for k, t in titles]}
+            if len(self.lists) > start + 2:
+                page["nextPageToken"] = str(start + 2)
+            return page
+
+        return self._request("playlists.list", answer)
+
+    def _make(self, part, body):
+        def answer():
+            self.made += 1
+            self.lists[f"PL{self.made}"] = {"title": body["snippet"]["title"], "videos": [], **body}
+            return {"id": f"PL{self.made}"}
+
+        return self._request("playlists.insert", answer)
+
+    def _add(self, part, body):
+        def answer():
+            snippet = body["snippet"]
+            if snippet["playlistId"] not in self.lists:
+                raise http_error(404, "playlistNotFound")
+            if self.by_date and "position" in snippet:
+                raise http_error(400, "manualSortRequired")
+            videos = self.lists[snippet["playlistId"]]["videos"]
+            videos.insert(snippet.get("position", len(videos)), snippet["resourceId"]["videoId"])
+            return {"id": "item"}
+
+        return self._request("playlistItems.insert", answer)
+
+    def _items(self, part, playlistId, videoId):
+        def answer():
+            return {"items": [{"id": "item"}] * self.lists[playlistId]["videos"].count(videoId)}
+
+        return self._request("playlistItems.list", answer)
+
+
+@pytest.fixture
+def uploading(monkeypatch):
+    """API mode, where uploads get the video ids yt1, yt2 and so on."""
+    monkeypatch.setenv("UPLOAD_MODE", "api")
+    monkeypatch.setattr(youtube, "data_api", lambda: None)
+    ids = (f"yt{n}" for n in itertools.count(1))
+    monkeypatch.setattr(uploader, "upload_video", lambda api, video, body, job_id: next(ids))
+
+
+@pytest.fixture
+def fake_youtube(config, uploading, monkeypatch) -> FakeYouTube:
+    fake = FakeYouTube()
+    monkeypatch.setattr(youtube, "playlist_api", lambda: fake)
+    config.channel.channel.playlist = "Every story"
+    return fake
+
+
+def test_no_playlist_unless_one_is_named(config, state, bot, approved, uploading, monkeypatch):
+    called = []
+    monkeypatch.setattr(youtube, "playlist_api", lambda: called.append(1))
+    assert Channel.model_fields["playlist"].default == config.channel.channel.playlist == ""
+    approved()
+    assert uploader.upload_due(config, state, bot) == 1
+    assert not called and not state.bot.playlists and not state.bot.told
+
+
+def test_new_videos_go_first_in_a_playlist_made_once(config, state, bot, approved, fake_youtube):
+    approved()
+    approved()
+    assert uploader.upload_due(config, state, bot) == 2
+    [(made, playlist)] = fake_youtube.lists.items()
+    assert playlist["title"] == "Every story" and playlist["videos"] == ["yt2", "yt1"]
+    assert playlist["status"] == {"privacyStatus": "public"}
+    assert playlist["snippet"]["description"] == "Python tips."  # the niche, as a sentence
+    assert State(state.dir).bot.playlists == {"Every story": made}
+    approved()
+    uploader.upload_due(config, state, bot)
+    assert playlist["videos"] == ["yt3", "yt2", "yt1"]
+    assert fake_youtube.calls.count("playlists.list") == 1  # remembered, never looked up again
+    assert fake_youtube.units == 1 + 50 + 3 * 50
+    assert not state.bot.told
+
+
+def test_an_existing_playlist_with_that_title_is_used(config, state, bot, approved, fake_youtube):
+    for key, title in [
+        ("PLa", "Every story so far"),
+        ("PLb", "every story"),
+        ("PLc", "Every story"),
+    ]:
+        fake_youtube.lists[key] = {"title": title, "videos": []}
+    approved()
+    uploader.upload_due(config, state, bot)
+    assert fake_youtube.lists["PLc"]["videos"] == ["yt1"]
+    assert state.bot.playlists == {"Every story": "PLc"}
+    # The second page held it, and nothing was made
+    assert fake_youtube.calls == ["playlists.list", "playlists.list", "playlistItems.insert"]
+
+
+def test_a_deleted_playlist_is_found_or_made_again_once(
+    config, state, bot, approved, fake_youtube, monkeypatch
+):
+    state.bot.playlists["Every story"] = "PLgone"  # deleted on YouTube since
+    approved()
+    assert uploader.upload_due(config, state, bot) == 1
+    made = state.bot.playlists["Every story"]
+    assert fake_youtube.lists[made]["videos"] == ["yt1"] and not state.bot.told
+    assert fake_youtube.calls == [
+        "playlistItems.insert", "playlists.list", "playlists.insert", "playlistItems.insert"
+    ]  # fmt: skip
+    tried = []
+
+    def lost(api, playlist_id, video_id, check=False):  # even the one found again is lost
+        tried.append(playlist_id)
+        return False
+
+    monkeypatch.setattr(uploader, "put_first", lost)
+    job = approved()
+    assert uploader.upload_due(config, state, bot) == 1
+    assert tried == [made, made]  # looked for once more, not forever
+    assert state.job(job.id).youtube.playlist_attempts == 1 and not state.bot.told
+
+
+def test_a_playlist_sorted_by_date_takes_the_video_where_youtube_puts_it(
+    config, state, bot, approved, fake_youtube
+):
+    fake_youtube.by_date = True
+    approved()
+    uploader.upload_due(config, state, bot)
+    assert [p["videos"] for p in fake_youtube.lists.values()] == [["yt1"]]
+    assert not state.bot.told
+
+
+def test_a_playlist_problem_is_told_once_and_never_stops_an_upload(
+    config, state, bot, approved, uploading, monkeypatch
+):
+    config.channel.channel.playlist = "Every story"
+
+    def old_sign_in(name, version, scopes):
+        raise ProviderError("YouTube sign-in failed (invalid_scope)")
+
+    monkeypatch.setattr(youtube, "_client", old_sign_in)
+    jobs = [approved(), approved()]
+    assert uploader.upload_due(config, state, bot) == 2
+    saved = State(state.dir)
+    assert [saved.job(job.id).status for job in jobs] == [JobStatus.UPLOADED] * 2
+    assert all(saved.job(job.id).youtube.video_id for job in jobs)  # the uploads stand
+    told = [m for m in bot.messages if "playlist" in m]
+    assert len(told) == 1 and "get_youtube_token.py" in told[0]
+    approved()
+    assert uploader.upload_due(config, state, bot) == 1
+    assert sum("playlist" in m for m in bot.messages) == 1  # once, not for every video
+    fake = FakeYouTube()
+    monkeypatch.setattr(youtube, "_client", lambda name, version, scopes: fake)
+    approved()
+    uploader.upload_due(config, state, bot)
+    assert fake.lists and not state.bot.told  # it works again, so a new problem would be told
+
+
+def test_a_failed_addition_is_tried_on_later_runs_and_told_once(
+    config, state, bot, approved, fake_youtube
+):
+    fake_youtube.lists["PL1"] = {"title": "Every story", "videos": []}
+    fake_youtube.lose_answer = {"playlistItems.insert"}  # added, but the answer never came
+    job = approved()
+    assert uploader.upload_due(config, state, bot) == 1
+    assert uploader.playlist_due(config, state, bot) == 0  # not again in the same run
+    later = now_utc() + uploader.RETRY_AFTER
+    assert uploader.playlist_due(config, state, bot, later) == 1
+    assert fake_youtube.lists["PL1"]["videos"] == ["yt1"]  # looked first, so never added twice
+    assert State(state.dir).job(job.id).youtube.in_playlist
+    assert uploader.playlist_due(config, state, bot, later) == 0
+    assert fake_youtube.calls.count("playlistItems.insert") == 1
+
+    other = approved()
+    fake_youtube.lists["PL1"]["videos"].clear()
+    state.bot.playlists["Every story"] = "PL1"
+    for _ in range(uploader.PLAYLIST_TRIES + 1):  # a lasting YouTube problem
+        fake_youtube.lose_answer = {"playlistItems.list", "playlistItems.insert"}
+        uploader.upload_due(config, state, bot)
+        uploader.playlist_due(config, state, bot, now_utc() + uploader.RETRY_AFTER)
+    assert state.job(other.id).youtube.playlist_attempts == uploader.PLAYLIST_TRIES
+    assert sum("playlist" in m for m in bot.messages) == 1
+
+
+def test_a_playlist_made_but_unanswered_is_found_not_made_again(
+    config, state, bot, approved, fake_youtube
+):
+    fake_youtube.lose_answer = {"playlists.insert"}
+    approved()
+    uploader.upload_due(config, state, bot)
+    uploader.playlist_due(config, state, bot, now_utc() + uploader.RETRY_AFTER)
+    [playlist] = fake_youtube.lists.values()
+    assert playlist["videos"] == ["yt1"] and fake_youtube.made == 1

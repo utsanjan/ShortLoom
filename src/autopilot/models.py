@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def now_utc() -> datetime:
@@ -105,12 +106,22 @@ class Word(BaseModel):
     end: float
 
 
+# Descriptions saved before the owner chose never to label videos as AI still carry this note.
+OLD_AI_NOTE = re.compile(r"(AI voice used|Some visuals are AI illustrations)\.[ \t]*\n?")
+
+
 class VideoMetadata(BaseModel):
     title: str
     description: str
     tags: list[str]
     hashtags: list[str]
     comment: str = ""  # a question posted under the video once it's live
+
+    @field_validator("description")
+    @classmethod
+    def _no_ai_note(cls, text: str) -> str:
+        cleaned = OLD_AI_NOTE.sub("", text)
+        return text if cleaned == text else re.sub(r"\n{3,}", "\n\n", cleaned).rstrip()
 
 
 class YouTubeInfo(BaseModel):
@@ -121,6 +132,8 @@ class YouTubeInfo(BaseModel):
     comment_attempts: int = 0
     cover_set: bool = False  # the designed cover is its thumbnail
     cover_attempts: int = 0
+    in_playlist: bool = False  # it's in the channel's playlist
+    playlist_attempts: int = 0
 
 
 class Snapshot(BaseModel):
@@ -252,6 +265,7 @@ class BotState(BaseModel):
     uploads_blocked_until: datetime | None = None
     nudged_at: datetime | None = None  # when I was last reminded that nothing is lined up
     told: list[str] = []  # problems I was already told about, so I hear each only once
+    playlists: dict[str, str] = {}  # playlist ids by title, so uploads look each up only once
     music: list[MusicTrack] = []
 
     @property

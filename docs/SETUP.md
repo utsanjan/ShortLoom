@@ -219,6 +219,7 @@ If you add news feeds, it uses them to find stories and takes the facts from the
 | Instagram or Facebook off | `share.instagram` or `share.facebook` in `config/settings.yaml` |
 | Story teasers or comment questions off | `share.stories` or `share.comments` in `config/settings.yaml` |
 | Instagram Reels in the Reels tab only, not on the grid | `share.instagram_feed: false` in `config/settings.yaml` |
+| A playlist with every new Short, so viewers who finish one find the others | `playlist` in the `channel:` section of `config/channel.yaml`: its title. Each video ShortLoom uploads goes first in it, and it's made, public, if you have none by that name. If YouTube fails, the next runs try again, up to 3 times, and the bot tells you if it still can't. Paste the changed file into the `CHANNEL_YAML` secret too. The upload permission alone can't change playlists, so this uses the permission to manage your videos from step 4. A token made before 🗑 Cancel existed lacks it: the bot tells you once, and you run `get_youtube_token.py` again |
 | AI models | the `llm` list in `config/settings.yaml`, tried in order |
 
 After changing `config/channel.yaml`, paste the whole file into the `CHANNEL_YAML` secret again, because GitHub reads its copy from there.

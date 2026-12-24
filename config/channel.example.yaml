@@ -6,6 +6,7 @@ channel:
   niche: "True stories of hackers, spies, impostors and heists, and the small tricks and mistakes behind them"
   audience: "Curious young people, many of them in India, who use tech every day but aren't security experts"
   favor: ""                  # stories the picker rates higher, such as "stories set in India"
+  playlist: ""               # a YouTube playlist each new Short goes first in, made if missing. Empty: off
   language: "en"
   category_id: 28            # 27 Education, 28 Science & Tech, 22 People & Blogs
 

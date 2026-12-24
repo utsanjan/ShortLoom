@@ -31,6 +31,9 @@ class Channel(Strict):
     niche: str
     audience: str
     favor: str = ""  # stories the picker rates one point higher, such as "stories set in India"
+    # The title of a YouTube playlist that every new upload goes first in, made if it doesn't
+    # exist. YouTube allows 150 characters. Empty: off
+    playlist: str = Field("", max_length=150)
     language: str = "en"
     category_id: int = 27
 

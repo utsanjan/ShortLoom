@@ -21,7 +21,7 @@ from autopilot.state import State
 from autopilot.stories import Scout, card_text, collect
 from autopilot.telegram import Telegram
 from autopilot.tracking import take_snapshots
-from autopilot.uploader import comment_due, cover_due, locate_video, upload_due
+from autopilot.uploader import comment_due, cover_due, locate_video, playlist_due, upload_due
 from autopilot.utils.ffmpeg import find_ffmpeg, run_ffmpeg
 from autopilot.utils.logging import in_public_ci, redact, setup_logging
 from autopilot.voice.chatterbox_tts import ChatterboxVoice
@@ -343,6 +343,7 @@ def cmd_upload_due(args: argparse.Namespace) -> int:
         print(f"Made {shared} Instagram and Facebook posts.")
         print(f"Posted {comment_due(config, state, bot)} comments on YouTube.")
         print(f"Set {cover_due(config, state, bot)} covers on YouTube.")
+        print(f"Added {playlist_due(config, state, bot)} videos to the YouTube playlist.")
         print(f"Saved {take_snapshots(config, state, bot)} snapshots of video numbers.")
     return 0
 

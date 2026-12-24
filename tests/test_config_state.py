@@ -6,7 +6,7 @@ import yaml
 from autopilot import config as cfg
 from autopilot import state as state_module
 from autopilot.errors import AutopilotError, ConfigError
-from autopilot.models import JobStatus
+from autopilot.models import JobStatus, VideoMetadata
 from autopilot.state import State, write_json_atomic
 from autopilot.utils.logging import redact
 
@@ -104,3 +104,18 @@ def test_secrets_are_redacted(monkeypatch):
     assert redact("https://example.com/123:secret/x") == (
         "https://example.com/[TELEGRAM_BOT_TOKEN]/x"
     )
+
+
+def test_old_descriptions_lose_the_ai_note():
+    old = (
+        "A true story.\n\nMusic: a track\n\nAI voice used. Some visuals are AI illustrations. "
+        "Videos by Coverr (coverr.co): https://coverr.co\n\nAI voice used.\n\n#shorts"
+    )
+    meta = VideoMetadata(title="t", description=old, tags=[], hashtags=[])
+    assert meta.description == (
+        "A true story.\n\nMusic: a track\n\nVideos by Coverr (coverr.co): https://coverr.co\n\n#shorts"
+    )
+    plain = "Line one.\n\n\nLine two"  # untouched when there was no note
+    assert VideoMetadata(title="t", description=plain, tags=[], hashtags=[]).description == plain
+    last = VideoMetadata(title="t", description="A story.\n\nAI voice used.", tags=[], hashtags=[])
+    assert last.description == "A story."  # nothing left hanging at the end

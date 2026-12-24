@@ -13,8 +13,8 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
-# Lets 🗑 Cancel delete a scheduled upload, and lets ShortLoom comment. Older sign-ins lack it, so
-# it's asked for only then.
+# Lets 🗑 Cancel delete a scheduled upload, and lets ShortLoom comment and fill a playlist, which
+# SCOPES can't. Older sign-ins lack it, so it's asked for only then.
 DELETE_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 SIGN_IN_SCOPES = [*SCOPES, DELETE_SCOPE]
 
@@ -52,6 +52,17 @@ def data_api() -> Any:
 
 def analytics_api() -> Any:
     return _client("youtubeAnalytics", "v2")
+
+
+def playlist_api() -> Any:
+    """A client that may make playlists and add videos to them."""
+    try:
+        return _client("youtube", "v3", [DELETE_SCOPE])
+    except ProviderError as exc:
+        raise ProviderError(
+            "your YouTube sign-in can't manage playlists yet. Run scripts/get_youtube_token.py "
+            "again and save the new YOUTUBE_REFRESH_TOKEN"
+        ) from exc
 
 
 def delete_video(video_id: str) -> None:
