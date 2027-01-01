@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import random
+import time
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -63,6 +64,11 @@ IN_PROGRESS = (
     JobStatus.RENDERED,
 )
 MAX_PER_RUN = 2
+# Full autopilot remakes a video with warnings once, to clear them, then publishes it either way.
+SELF_FIXES = 1
+# A video takes up to about 30 minutes; produce.yml stops at 90. Past these, a run does no more.
+REMAKE_UNTIL = 40 * 60  # seconds into the run: the last moment to start a remake
+START_UNTIL = 50 * 60  # ... and to start a new video
 MAX_RESIZES = 2
 STAMP_AFTER = 0.45  # seconds into a scene, once its picture is there
 OFF_SCRIPT = 0.6  # below this match, my recording doesn't follow the script
@@ -85,6 +91,7 @@ class Pipeline:
         self.voice = voice
         self.bot = bot
         self.rng = rng or random.Random()
+        self.started = time.monotonic()
 
     # Choosing work
 
@@ -166,6 +173,9 @@ class Pipeline:
             enough = self.queued() >= self.config.channel.schedule.produce_ahead
             if count is None and enough and not (requested and not handled):
                 break
+            if handled and self._elapsed() > START_UNTIL:
+                log.info("No time left in this run for another video")
+                break
             job = self.new_job()
             if job is None:
                 log.info("No story is ready; waiting for a choice on Telegram")
@@ -234,9 +244,32 @@ class Pipeline:
                 self.state.save_job(job, JobStatus.APPROVED if approved else DONE_AFTER[stage])
                 if stage == "review":
                     show_progress(job, "done", self.bot, self.state)
+                if stage == "render" and self._remake_to_fix(job):
+                    self.run_job(job, stop_after)
+                    return
         except Exception as exc:
             logger.exception("Job failed")
             record_failure(job, exc, self.state, self.bot)
+
+    def _elapsed(self) -> float:
+        return time.monotonic() - self.started
+
+    def _remake_to_fix(self, job: VideoJob) -> bool:
+        """On full autopilot nobody reads the warnings, so it tries once to clear them itself."""
+        if not (self.state.bot.auto and job.warnings and job.self_fixes < SELF_FIXES):
+            return False
+        if self._elapsed() > REMAKE_UNTIL:
+            return False
+        for_job(log, job.id).info("Remaking it to clear %d warnings", len(job.warnings))
+        problems = "; ".join(job.warnings)
+        job.fix = (
+            f"{job.fix}\nA check of the last version found these problems. Fix each one: "
+            f"{problems}. State nothing as fact that the source doesn't, leave out names the "
+            "source doesn't give, and put a plainer word in place of any the voice may say wrong."
+        ).strip()
+        job.self_fixes += 1
+        self._reset_for_regeneration(job)
+        return True
 
     @staticmethod
     def _status_before(stage: Stage) -> JobStatus:
@@ -256,6 +289,7 @@ class Pipeline:
         fresh = VideoJob(
             id=job.id, created_at=job.created_at, topic=job.topic, format_id=job.format_id,
             style_id=job.style_id, voice_mode=self.config.channel.persona.voice_mode, fix=job.fix,
+            self_fixes=job.self_fixes,
         )  # fmt: skip
         for name in VideoJob.model_fields:
             setattr(job, name, getattr(fresh, name))
@@ -326,7 +360,7 @@ class Pipeline:
                     )
             doubts = getattr(self.voice, "doubts", [])
             if doubts and not job.voice_note:  # the voice with feeling read it, not the plain one
-                # It may have said these wrong, so the video waits for me even on autopilot.
+                # It may have said these wrong: a warning, like a doubt about the facts.
                 words = ", ".join(f'"{word}"' for word in doubts)
                 note = f"These words may be said wrong: {words}. Listen to them first."
                 job.voice_warning = f"{job.voice_warning} {note}".strip()
@@ -397,8 +431,9 @@ class Pipeline:
         if self.bot is None:
             raise AutopilotError("Telegram is not configured")
         assert job.video_path
-        # Nobody else checks these, so a video with a warning still waits for me.
-        auto = self.state.bot.skips_review and not job.warnings
+        # With auto-approve, a video with a warning still waits for me. Full autopilot tried to
+        # fix it (_remake_to_fix), and publishes it anyway: I chose to never be asked.
+        auto = self.state.bot.auto or (self.state.bot.skips_review and not job.warnings)
         video = self.config.root / job.video_path
         send_for_review(job, video, self.config, self.state, self.bot, auto)
         job.approved = auto

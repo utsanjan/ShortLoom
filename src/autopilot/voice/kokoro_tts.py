@@ -15,6 +15,7 @@ from autopilot.errors import AutopilotError, ConfigError
 from autopilot.utils.logging import for_job
 from autopilot.utils.retry import download
 from autopilot.voice.base import VoiceTrack
+from autopilot.voice.numbers import say_numbers
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ class KokoroVoice:
         pieces: list[np.ndarray] = []
         rate = 24000
         for text in filter(None, map(speakable, segments)):
-            text = respell(text, self.pronounce)
+            text = say_numbers(respell(text, self.pronounce))
             audio, rate = self._engine.create(text, voice=self.voice, speed=self.speed, lang=lang)
             pieces += [audio, np.zeros(int(rate * SCENE_PAUSE), dtype=audio.dtype)]
         if not pieces:

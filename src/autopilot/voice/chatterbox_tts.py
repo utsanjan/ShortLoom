@@ -31,6 +31,7 @@ from autopilot.utils.ffmpeg import run_ffmpeg
 from autopilot.utils.logging import for_job, redact
 from autopilot.voice.base import VoiceTrack
 from autopilot.voice.kokoro_tts import SCENE_PAUSE, KokoroVoice, respell, speakable
+from autopilot.voice.numbers import say_numbers
 
 log = logging.getLogger(__name__)
 
@@ -232,7 +233,7 @@ class ChatterboxVoice:
         seed = hashlib.sha256(f"{job_id}:{take}:{text}".encode()).hexdigest()[:8]
         torch.manual_seed(int(seed, 16))
         with torch.inference_mode():
-            audio = self._engine.generate(respell(text, self.pronounce))
+            audio = self._engine.generate(say_numbers(respell(text, self.pronounce)))
         return trim(audio.squeeze(0).cpu().numpy().astype(np.float32), self._engine.sr)
 
     def _clarity(self, audio: np.ndarray, text: str, scratch: Path) -> tuple[float, list[str]]:
@@ -295,7 +296,7 @@ class ChatterboxVoice:
             track = track * (0.99 / peak)
         dest.parent.mkdir(parents=True, exist_ok=True)
         soundfile.write(str(dest), track, rate)
-        words = sum(len(text.split()) for text in lines)
+        words = sum(len(say_numbers(text).split()) for text in lines)  # as spoken
         duration = self._finish(dest, words, len(track) / rate, job_id, extra)
         logger.info("Chatterbox spoke %.1f s", duration)
         return VoiceTrack(dest, duration)

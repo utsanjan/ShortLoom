@@ -238,14 +238,32 @@ class DoubtfulVoice(OwnVoice):
     doubts = ["Huawei", "Agents"]
 
 
-def test_words_said_wrong_hold_the_video_even_on_autopilot(make_pipeline, state, bot):
-    state.bot.auto = True
+def test_auto_approve_holds_words_said_wrong(make_pipeline, state):
+    state.bot.auto_approve = True
     job = make_pipeline(DoubtfulVoice(b"wav")).produce(count=1)[0]
-    assert job.status == JobStatus.IN_REVIEW and not job.approved
+    assert job.status == JobStatus.IN_REVIEW and not job.approved and not job.self_fixes
     assert job.voice_warning == (
         'These words may be said wrong: "Huawei", "Agents". Listen to them first.'
     )
     assert job.warnings == [job.voice_warning]
+
+
+def test_full_autopilot_remakes_a_video_with_warnings_then_publishes_it(make_pipeline, state, bot):
+    state.bot.auto = True
+    voice = DoubtfulVoice(b"wav", b"wav")
+    job = make_pipeline(voice).produce(count=1)[0]
+    assert voice.readings == []  # read twice: the remake tried to clear the doubts
+    assert job.self_fixes == 1 and '"Huawei", "Agents"' in job.fix
+    assert job.status == JobStatus.APPROVED and job.approved and job.warnings
+    assert "goes out anyway" in bot.messages[-1] and "Going live by itself" in bot.videos[-1][1]
+
+
+def test_a_remake_needs_time_left_in_the_run(make_pipeline, state, monkeypatch):
+    state.bot.auto = True
+    pipeline = make_pipeline(DoubtfulVoice(b"wav"))
+    pipeline.started -= module.REMAKE_UNTIL + 1
+    job = pipeline.produce(count=1)[0]
+    assert job.status == JobStatus.APPROVED and not job.self_fixes
 
 
 def test_three_failures_stop_the_job(make_pipeline, state, bot):
@@ -313,8 +331,8 @@ def test_automatic_mode_approves_by_itself(make_pipeline, state, bot):
     assert make_pipeline().produce() == []
 
 
-def test_automatic_mode_holds_a_video_with_a_warning(make_pipeline, state, bot, make_job, config):
-    state.bot.auto = True
+def test_auto_approve_holds_a_video_with_a_warning(make_pipeline, state, bot, make_job, config):
+    state.bot.auto_approve = True
     video = config.output_dir / "v.mp4"
     video.parent.mkdir(parents=True, exist_ok=True)
     video.write_bytes(b"mp4")
@@ -326,7 +344,7 @@ def test_automatic_mode_holds_a_video_with_a_warning(make_pipeline, state, bot, 
     assert job.status == JobStatus.IN_REVIEW and not job.approved
     assert "waits for you" in bot.messages[-1] and "If approved" in bot.videos[0][1]
     assert pipeline.queued() == 0  # the next videos go ahead
-    state.bot.auto = False
+    state.bot.auto_approve = False
     assert pipeline.queued() == 1
 
 

@@ -155,7 +155,7 @@ COMMANDS
 /status: what's coming up, and what waits for you
 /stories: the stories waiting for a take
 /auto: choose a mode
-  /auto on: full autopilot. I pick the takes and publish by myself.
+  /auto on: full autopilot. I pick the takes and publish by myself, ⚠️ warnings and all.
   /auto approve: you pick the takes, finished videos go out by themselves.
   /auto off: you pick and approve everything.
 /next: make a video now
@@ -371,6 +371,11 @@ def send_for_review(
     notes += [f"⚠️ {warning}" for warning in job.warnings]
     if job.voice_note:
         notes.append(f"🗣 Plain voice in this one. {job.voice_note.rstrip('.')}.")
+    if auto and job.warnings:
+        notes.append(
+            "🤖 I remade it to clear the ⚠️ where there was time, and it goes out anyway, "
+            "as you asked. Tap Cancel to stop it."
+        )
     if state.bot.skips_review and not auto:
         notes.append("🤖 Videos go out by themselves now, but this one waits for you: see ⚠️.")
     bot.send_message("\n\n".join(notes))
@@ -560,7 +565,9 @@ class ReviewBot:
         if bot_state.auto:
             text = (
                 f"🤖 Automatic mode is ON. I pick the stories and takes, and publish up to {limit} "
-                f"a day without asking.{held}"
+                "a day without asking, even with a ⚠️ warning: I remake those once to fix them "
+                "first. You still get a notice for each video, and can cancel it. Videos you were "
+                "already sent still wait for your tap."
             )
         elif bot_state.auto_approve:
             text = (

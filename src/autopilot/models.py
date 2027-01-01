@@ -204,6 +204,7 @@ class VideoJob(BaseModel):
     cancel_requested: bool = False  # I tapped Cancel; upload-due takes it down
     warnings: list[str] = []  # things for me to check before approving
     fix: str = ""  # what I asked to change when I replied to its video; the redo fixes it
+    self_fixes: int = 0  # full autopilot remade it this often to clear its warnings
     attempts: int = 0
     error: str | None = None
 
@@ -278,7 +279,7 @@ class Lesson(BaseModel):
 class BotState(BaseModel):
     offset: int = 0
     paused: bool = False
-    auto: bool = False  # choose takes and publish without asking me
+    auto: bool = False  # choose takes and publish without asking me, warnings and all
     auto_approve: bool = False  # I pick the takes, but finished videos go out without my tap
     awaiting_title_for: str | None = None
     produce_requested: bool = False
@@ -291,7 +292,7 @@ class BotState(BaseModel):
 
     @property
     def skips_review(self) -> bool:
-        """Finished videos go out without my tap, unless they carry a warning."""
+        """Finished videos go out by themselves; with auto_approve, only those without warnings."""
         return self.auto or self.auto_approve
 
     @property

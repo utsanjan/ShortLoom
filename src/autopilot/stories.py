@@ -348,6 +348,10 @@ class Scout:
     def run(self, queue_full: bool = False) -> list[Story]:
         """Send me cards until enough stories are waiting. Returns the stories sent."""
         self._expire()
+        auto = self.state.bot.auto
+        if auto:  # full autopilot never waits for me to find a source
+            for story in self.state.stories_with(StoryStatus.NEEDS_SOURCE):
+                self._close(story, StoryStatus.SKIPPED)
         resolving = self.state.stories_with(StoryStatus.RESOLVING)
         for story in resolving:
             self._read_source(story, story.source_url or "", respect_robots=False)
@@ -357,6 +361,13 @@ class Scout:
         wanted = self.settings.stories_per_run - len(open_stories) - len(resolving)
         found = self._find(wanted) if wanted > 0 and not queue_full else []
         stories = resolving + found
+        if auto:  # what I'd do by hand: use the article itself when no original was found
+            for story in stories:
+                if not story.source_text and (
+                    item := article_to_use(story, self.settings.avoid_domains)
+                ):
+                    story.publisher = story.publisher or item.source
+                    self._read_source(story, item.url)
         readable = [story for story in stories if story.source_text]
         try:
             self._add_angles(readable)
@@ -365,6 +376,9 @@ class Scout:
             log.warning("No takes for %d stories: %s", len(readable), exc)
             for story in readable:
                 story.status, story.source_text = StoryStatus.NEEDS_SOURCE, ""
+        if auto:
+            for story in [story for story in stories if story.status == StoryStatus.NEEDS_SOURCE]:
+                story.status = StoryStatus.SKIPPED
         for story in stories:
             self._send(story)
         return stories
@@ -373,13 +387,20 @@ class Scout:
         cutoff = now_utc() - timedelta(days=self.settings.keep_days)
         for story in self.state.stories_with(StoryStatus.WAITING, StoryStatus.NEEDS_SOURCE):
             if story.created_at < cutoff:
-                story.status = StoryStatus.EXPIRED
-                self.state.save_stories()
-                if self.bot and story.message_id:
-                    self.bot.set_buttons(story.message_id, None)
+                self._close(story, StoryStatus.EXPIRED)
+
+    def _close(self, story: Story, status: StoryStatus) -> None:
+        story.status = status
+        self.state.save_stories()
+        if self.bot and story.message_id:
+            try:
+                self.bot.set_buttons(story.message_id, None)
+            except AutopilotError as exc:  # the card only looks open
+                log.warning("Could not close a story card: %s", exc)
 
     def _send(self, story: Story) -> None:
-        if self.bot:
+        # On full autopilot it picks the take itself (Pipeline._choose_story): no card to answer.
+        if self.bot and not self.state.bot.auto:
             buttons = card_buttons(story, self.settings.avoid_domains)
             story.message_id = self.bot.send_message(card_text(story), buttons)
         if story not in self.state.stories:

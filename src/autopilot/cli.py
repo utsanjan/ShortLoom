@@ -286,7 +286,7 @@ def _scout(pipeline: Pipeline) -> None:
     full = pipeline.queued() >= pipeline.config.channel.schedule.produce_ahead
     scout = Scout(pipeline.config, pipeline.state, pipeline.llm, pipeline.bot)
     try:
-        print(f"Sent {len(scout.run(queue_full=full))} stories for you to choose from.")
+        print(f"Found {len(scout.run(queue_full=full))} stories.")
     except AutopilotError as exc:
         print("Could not look for stories.")
         if pipeline.bot:

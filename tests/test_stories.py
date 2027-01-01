@@ -358,6 +358,29 @@ def test_story_without_a_source_waits_for_me(scout, bot):
     assert "couldn't get enough from an original source" in bot.messages[0]
 
 
+NO_SOURCE = {"choices": [{"story": 1, "link": None, "publisher": ""}]}
+
+
+def test_full_autopilot_uses_the_article_and_sends_no_card(scout, state, bot, monkeypatch):
+    state.bot.auto = True
+    monkeypatch.setitem(PAGES, "https://www.medianama.com/a", Page(item().url, SOURCE))
+    (story,) = scout(SourceChoices=NO_SOURCE)[0].run()
+    assert story.status == StoryStatus.WAITING and story.takes == TAKES
+    assert story.source_url == item().url and bot.messages == []
+
+
+def test_full_autopilot_skips_a_story_it_has_no_source_for(scout, state, bot):
+    state.bot.auto = True
+    old = [item("An old one", "https://example.com/old")]
+    waiting = make_story(
+        headline="A bank loses its vault keys", status=StoryStatus.NEEDS_SOURCE, items=old
+    )
+    state.stories.append(waiting)
+    (story,) = scout(SourceChoices=NO_SOURCE)[0].run()  # the article is too short to use
+    assert story.status == waiting.status == StoryStatus.SKIPPED
+    assert bot.messages == [] and bot.buttons[7] is None
+
+
 def test_full_queue_and_open_stories_stop_the_search(scout, state):
     scouting, provider = scout()
     assert scouting.run(queue_full=True) == []

@@ -64,10 +64,10 @@ Send `/help` once, and four buttons appear under the text box: **📊 Status**, 
 
 Send `/auto` and pick a mode. Both are off until you turn them on.
 
-- **🤖 Full autopilot:** ShortLoom picks the stories and takes itself, and posts at your usual times. Nothing needs you.
-- **✅ Auto-approve:** You still pick a take for each story, and the finished video goes out without your tap.
+- **🤖 Full autopilot:** ShortLoom picks the stories and takes itself, and posts at your usual times. It sends no story cards, uses the article itself when it finds no original source, and drops a story it has no source for. A video with a ⚠️ warning is remade once to fix it, if the run has time, and then goes out anyway. Nothing needs you.
+- **✅ Auto-approve:** You still pick a take for each story, and the finished video goes out without your tap. A video with a ⚠️ warning waits for you.
 
-Either way, every video still comes to you on Telegram, and you can cancel it before it goes live. A video with a ⚠️ warning always waits for you, because nobody else would check it.
+Either way, every video still comes to you on Telegram, and you can cancel it before it goes live.
 
 Platforms such as YouTube don't pay for [mass-produced videos](https://support.google.com/youtube/answer/1311392). If you want to earn from the channel, choosing the takes yourself is the safer way.
 
