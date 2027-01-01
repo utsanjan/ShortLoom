@@ -8,6 +8,8 @@ numpy>=1.26
 soundfile>=0.12
 kokoro-onnx>=0.4.9
 faster-whisper>=1.1
+# faster-whisper 1.2.1 opens audio with metadata_errors, which PyAV 19.2 removed.
+av>=11,<19
 google-api-python-client>=2.130
 google-auth>=2.29
 google-auth-oauthlib>=1.2
